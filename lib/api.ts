@@ -14,6 +14,7 @@ const COPY: Record<string, string> = {
   image_rejected: "That image couldn't be used. Try a PNG or JPEG under 5 MB.",
   cancelled: "Stopped.",
   speech_unavailable: "Voice isn't available right now, so the interview switched to text.",
+  speech_busy: "Voice is busy right now, so the interview switched to text. Turn voice back on in a minute.",
   speech_input: "That recording couldn't be transcribed. Try again or type your answer.",
   truncated: "Claude's reply was too long and got cut off. Try again.",
   access_code: "This site needs an access code. Ask whoever runs it.",

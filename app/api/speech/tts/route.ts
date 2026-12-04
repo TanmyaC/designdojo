@@ -10,8 +10,8 @@ export async function POST(req: Request) {
   if (!text) return Response.json({ error: { code: "bad_request", message: "No text" } }, { status: 400 });
   const speed = Math.min(1.6, Math.max(0.6, Number(b.speed) || 1));
   try {
-    const r = await speechFetch("/tts", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await speechFetch("tts", "/tts", {
+      method: "POST", signal: req.signal, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, voice: typeof b.voice === "string" ? b.voice : undefined, speed }),
     });
     return new Response(r.body, { headers: { "Content-Type": "audio/wav", "Cache-Control": "no-store" } });

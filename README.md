@@ -308,7 +308,17 @@ scripts/                Catalog check, question scaffold, voice-model asset copy
 
 ## Cost
 
-Every interview uses your Anthropic API credits. Before prompt caching, a rough estimate for one 45–60 minute interview, including the debrief and model solution, was **about $1 on Sonnet 5.5** and **about $2 on Opus 5.5**, most of it interview turns. With caching the turns should cost much less; measure your own numbers with the tools below. Set a monthly spend limit on platform.claude.com while you test. Ending an interview without a debrief spends nothing further.
+Every interview uses your Anthropic API credits. Measured on Sonnet 5.5, without prompt caching, one interview with 10 turns, a debrief and a model solution cost **about $0.49**:
+
+| Step | Cost | Share |
+|---|---|---|
+| Model solution (Sam) | $0.196 | 40% (almost all output tokens) |
+| 10 interview turns | $0.159 | 32% |
+| Debrief | $0.059 | 12% |
+| Comparison (Sam) | $0.054 | 11% |
+| Hidden spec and opening | $0.024 | 5% |
+
+Prompt caching (below) more than halves the cost of the turns. Longer interviews cost more, and Opus 5.5 costs twice as much per token as Sonnet 5.5. Check your own numbers with the tools below, and set a monthly spend limit on platform.claude.com while you test. Ending an interview without a debrief spends nothing further.
 
 Voice adds no API cost; it runs on your own speech server.
 
@@ -316,20 +326,40 @@ Voice adds no API cost; it runs on your own speech server.
 
 - **In the app:** History has a *Cost (est.)* column, and each session page shows the same figure under its title, for example `$0.14 · 92% cached`. The figure adds up every Claude call for that interview: start, turns, debrief, model solution and Sam. It is an estimate from list prices in `lib/usage.ts`; your invoice is the real number. Interviews from before this feature show "—".
 - **Call log:** the server writes one JSON line per Claude call (`"type":"llm_call"`) to its console, and in development to `logs/llm.jsonl`. Each line has the route, session id, turn number, model requested and served, effort, the four token counts, time to first token, total time, outcome (`ok`, `salvaged`, `invalid_json`, `refused`, `truncated`, `rate_limited`, `cancelled` or `error`) and estimated cost. It holds numbers and labels only, never prompt or reply text.
-- **Report:** `npm run llm:report` reads the log and prints cost per interview, cost by route and token type, time to first token on `/api/turn` (p50 and p90), cache hit rate by turn, and outcome counts. It warns about any interview that never read from the cache.
+- **Report:** `npm run llm:report` reads the log and prints cost per interview, cost by route and token type, time to first token on `/api/turn` (p50 and p90), cache hit rate by turn, and outcome counts. It warns about any interview that never read from the cache. Its cache table groups calls by *transcript entries* before the turn; each turn adds about two (the candidate's message and Alex's reply), so `1-3` is roughly turns 1–2, `4-9` turns 3–5 and `10-19` turns 6–10. Pass a path to read another log: `npm run llm:report -- logs/old.jsonl`.
 
 ### Prompt caching
 
 Each turn would otherwise resend Alex's ~3.5k tokens of instructions, the hidden spec and the whole transcript at full price. `/api/turn` and `/api/sam` now send their prompt in order of how often each part changes, with cache breakpoints between the parts (`lib/prompts.ts`, `turnRequest`, `deepRequest` and `followRequest`):
 
+**Interview turns (`/api/turn`):**
+
 | Part | Changes | Cache |
 |---|---|---|
-| Alex's (or Sam's) fixed instructions | never | 1 hour; shared by every interview |
-| Style, level, length and hidden spec (Sam: the agreed scope) | once per interview | 1 hour |
+| Alex's fixed instructions | never | 1 hour; shared by every interview |
+| Style, level, length and hidden spec | once per interview | 1 hour |
 | Earlier turns, as real user and assistant messages | grows by one exchange per turn | 5 minutes, on the newest turn |
 | Canon facts, time, hints, phase, the new message, the board | every turn | not cached |
 
-A cache read costs 5% of the normal input price on Sonnet 5.5, so from the second turn on, almost all of each turn's input is cheap. The 5-minute entry renews on every turn; after a longer pause only the transcript is written again, because the two 1-hour entries survive.
+**Sam (`/api/sam`), after the interview:**
+
+| Part | Used by | Cache |
+|---|---|---|
+| Sam's fixed instructions | deep dives and follow-ups | 1 hour |
+| Question, level, agreed scope and canon facts | deep dives and follow-ups | 1 hour |
+| Model solution | deep dives and follow-ups | 1 hour (on deep dives; covered by the next block on follow-ups) |
+| Follow-up instructions, comparison, debrief and transcript | follow-ups | 1 hour |
+| Earlier follow-up questions and answers | follow-ups | 5 minutes, on the newest one |
+| The new deep-dive topic or follow-up question | | not cached |
+
+A cache read costs 5% of the normal input price on Sonnet 5.5, so from the second call on, most of each call's input is cheap. Writing an entry costs more than a normal read: 1.25× the input price for 5 minutes, 2× for 1 hour. The 5-minute entry renews on every turn; after a longer pause only the transcript is written again, because the 1-hour entries survive.
+
+**Measured results.** Replaying the same 10-turn interview with caching on and off (`npm run replay`, below):
+
+- From turn 3 on, about 90% of each turn's input was read from the cache. Turns 1–2 averaged 46%, because turn 1 writes the cache.
+- The 10 turns cost about $0.06 with caching and $0.14 without. Input cost fell about 70%; output costs the same either way. Longer interviews save more.
+- Time to first token stayed about 0.9 s either way. At around 5–6k input tokens per turn, reading the prompt is already fast, so caching saves money here but no noticeable time.
+- Sam's follow-up context is about 17k tokens. The second follow-up read almost all of it from the cache. Because that context is cached for 1 hour (a 2× write), caching only starts saving money on Sam from the third follow-up; [issue #4](https://github.com/TanmyaC/designdojo/issues/4) tracks moving it to 5 minutes.
 
 Caching only works while everything before a breakpoint stays byte-for-byte the same. Keep these rules when you edit a prompt:
 
@@ -337,7 +367,9 @@ Caching only works while everything before a breakpoint stays byte-for-byte the 
 - Never rewrite or re-trim earlier turns; only append.
 - Keep one model and one effort level per route.
 
-`npm run check:cache` builds two consecutive turns of a sample interview and fails if their cached parts differ, with no API calls. Run it after any prompt change. It also checks that `PROMPT_CACHE=off` sends the same content with no cache markers.
+`npm run check:cache` builds two consecutive turns of a sample interview, and two consecutive Sam deep dives and follow-ups, and fails if their cached parts differ. It makes no API calls. Run it after any prompt change. It also checks that `PROMPT_CACHE=off` sends the same content with no cache markers.
+
+**Turning caching off.** `PROMPT_CACHE=off` sends every prompt exactly as built, minus its cache markers. Use it to measure what caching saves, or as an off switch if caching ever misbehaves. Every log line records whether caching was on.
 
 To measure the saving, run the same interview twice and compare them with `npm run llm:report`, which labels the cache-off run:
 
@@ -348,13 +380,15 @@ The setting is read once when the server starts, so restart it between the two r
 
 **Or replay an interview you already did.** `npm run replay` sends a recorded interview's turns to Claude again, without the app, so you don't have to retype it. The input can be either of these:
 - the JSON from *Settings → Export history*, which is exact: hidden spec, level and timestamps included;
-- a transcript copied from a session page as plain text. That has no hidden spec, level or board, so the script uses placeholders.
+- a transcript copied from a session page as plain text. That has no hidden spec, level or board, so the script uses placeholders. It must start with the question as its title, with each of Alex's replies on the line after a line reading `Alex`, exactly as the session page shows it.
+
+Save a copied transcript in `logs/` (gitignored, so it stays private). On macOS, run `cat > logs/my-interview.txt`, paste the transcript, press Enter, then Ctrl+D.
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...   # the script doesn't read .env.local
-npm run replay -- logs/news-feed.txt --dry-run          # check the turns it found, no API calls
-npm run replay -- logs/news-feed.txt                    # caching on
-PROMPT_CACHE=off npm run replay -- logs/news-feed.txt   # caching off
+npm run replay -- logs/my-interview.txt --dry-run          # check the turns it found, no API calls
+npm run replay -- logs/my-interview.txt                    # caching on
+PROMPT_CACHE=off npm run replay -- logs/my-interview.txt   # caching off
 npm run llm:report
 ```
 

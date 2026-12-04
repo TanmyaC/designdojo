@@ -1,5 +1,5 @@
 import { askJSON, handle, AppError, type ImageInput } from "@/lib/claude";
-import { CACHED_LAYOUT, turnPrompt, turnRequest } from "@/lib/prompts";
+import { turnRequest } from "@/lib/prompts";
 import type { PromptSession } from "@/lib/types";
 import { list, txt } from "@/lib/normalize";
 
@@ -21,10 +21,8 @@ export async function POST(req: Request) {
   return handle(req, async (b: { session: PromptSession; message: string; image?: ImageInput }) => {
     const image = b.image && /^image\/(png|jpeg|gif|webp)$/.test(b.image.media_type) ? b.image : undefined;
     const message = String(b.message || "");
-    // The cached layout carries the image inside the request; the legacy string prompt gets it attached by askJSON.
-    const prompt = CACHED_LAYOUT ? turnRequest(b.session, message, image) : turnPrompt(b.session, message, !!image);
-    const { data: r, usage } = await askJSON<TurnReply>(prompt, {
-      effort: "low", maxTokens: 16000, image: CACHED_LAYOUT ? undefined : image, signal: req.signal, salvage,
+    const { data: r, usage } = await askJSON<TurnReply>(turnRequest(b.session, message, image), {
+      effort: "low", maxTokens: 16000, signal: req.signal, salvage,
       meta: { route: "turn", sessionId: b.session.id, turnIndex: b.session.transcript.length },
     });
     const reply = txt(r?.reply).trim();

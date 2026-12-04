@@ -252,7 +252,7 @@ All settings are server-side environment variables, in `.env.local` locally or i
 | `SPEECH_URL` | No | URL of the speech server, e.g. `http://127.0.0.1:8001`. Leave unset for text-only interviews. |
 | `SPEECH_API_KEY` | With `SPEECH_URL` | The shared secret the speech server was started with. |
 | `LLM_LOG_FILE` | No | Where to write the Claude call log ([Cost](#cost)). Defaults to `logs/llm.jsonl` in development and is off in production unless set. |
-| `PROMPT_LAYOUT` | No | Set to `legacy` to send interview turns and Sam's answers as one uncached prompt, the way the app did before prompt caching. Only useful for measuring a baseline. |
+| `PROMPT_CACHE` | No | Set to `off` to send every prompt without its cache markers. The prompt content stays the same, so it's only useful for measuring what caching saves, or as an off switch. |
 
 ## Architecture
 
@@ -337,7 +337,14 @@ Caching only works while everything before a breakpoint stays byte-for-byte the 
 - Never rewrite or re-trim earlier turns; only append.
 - Keep one model and one effort level per route.
 
-`npm run check:cache` builds two consecutive turns of a sample interview and fails if their cached parts differ, with no API calls. Run it after any prompt change. To measure the saving, run an interview with `PROMPT_LAYOUT=legacy`, run one without it, and compare them with `npm run llm:report`.
+`npm run check:cache` builds two consecutive turns of a sample interview and fails if their cached parts differ, with no API calls. Run it after any prompt change. It also checks that `PROMPT_CACHE=off` sends the same content with no cache markers.
+
+To measure the saving, run the same interview twice and compare them with `npm run llm:report`, which labels the cache-off run:
+
+1. Start the server with caching off, `PROMPT_CACHE=off npm run dev`, and do the interview.
+2. Restart with `npm run dev`, which turns caching back on, and repeat the same interview.
+
+The setting is read once when the server starts, so restart it between the two runs.
 
 ## Deploying
 

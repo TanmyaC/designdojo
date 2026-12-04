@@ -21,6 +21,19 @@ function api(): Anthropic {
 }
 
 export const MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
+
+/* PROMPT_CACHE=off sends every request exactly as built, minus its cache_control markers.
+   The prompt's content and order stay the same, so an on/off comparison measures caching alone. */
+export const PROMPT_CACHE = process.env.PROMPT_CACHE !== "off";
+
+export function withoutCacheMarkers(req: ClaudeRequest): ClaudeRequest {
+  const strip = <T extends object>(b: T): T => { const { cache_control: _drop, ...rest } = b as T & { cache_control?: unknown }; void _drop; return rest as T; };
+  return {
+    ...req,
+    system: req.system?.map(strip),
+    messages: req.messages.map((m) => (Array.isArray(m.content) ? ({ ...m, content: m.content.map(strip) } as Anthropic.Beta.BetaMessageParam) : m)),
+  };
+}
 type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ImageInput { media_type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; data: string }
@@ -47,7 +60,8 @@ function toRequest(p: string | ClaudeRequest, image?: ImageInput): ClaudeRequest
   return { messages: [{ role: "user", content }], promptVersion: "string-" + shortHash(p.slice(0, 2000)) };
 }
 
-function params(req: ClaudeRequest, effort: Effort, maxTokens: number) {
+function params(request: ClaudeRequest, effort: Effort, maxTokens: number) {
+  const req = PROMPT_CACHE ? request : withoutCacheMarkers(request);
   return {
     model: MODEL,
     max_tokens: maxTokens,
@@ -108,7 +122,7 @@ function tracker(req: ClaudeRequest, effort: Effort, maxTokens: number, meta?: C
       const u = msg?.usage;
       logCall({
         ts: new Date(t0).toISOString(), route: meta?.route || "unknown", call: meta?.call, session_id: meta?.sessionId, turn_index: meta?.turnIndex,
-        prompt_version: req.promptVersion, model_requested: MODEL, model_served: msg?.model, effort, max_tokens: maxTokens,
+        prompt_version: req.promptVersion, prompt_cache: PROMPT_CACHE, model_requested: MODEL, model_served: msg?.model, effort, max_tokens: maxTokens,
         input_tokens: u?.input_tokens, cache_creation_input_tokens: u?.cache_creation_input_tokens ?? undefined,
         cache_read_input_tokens: u?.cache_read_input_tokens ?? undefined, output_tokens: u?.output_tokens,
         cache_write_1h_tokens: u?.cache_creation?.ephemeral_1h_input_tokens,

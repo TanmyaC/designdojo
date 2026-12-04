@@ -6,7 +6,7 @@
 
    Run: npm run check:cache */
 import { deepRequest, followRequest, turnRequest } from "../lib/prompts";
-import type { ClaudeRequest } from "../lib/claude";
+import { withoutCacheMarkers, type ClaudeRequest } from "../lib/claude";
 import type { PromptSession } from "../lib/types";
 
 type Block = { type: string; cache_control?: { ttl?: string } | null; [k: string]: unknown };
@@ -78,6 +78,15 @@ check("turn", turnRequest(base, "Writes are about 1.2k a second."), turnRequest(
 const later: PromptSession = { ...base, spec: specReordered, followups: next.followups };
 check("sam deep", deepRequest(base, "Storage"), deepRequest(later, "Id generation"));
 check("sam follow", followRequest(base, "100:1"), followRequest(later, "Next question"));
+
+// PROMPT_CACHE=off must send the same content with no cache markers at all.
+for (const [name, r] of [["turn", turnRequest(next, "x")], ["sam deep", deepRequest(later, "x")], ["sam follow", followRequest(later, "x")]] as const) {
+  const off = flatten(withoutCacheMarkers(r)), on = flatten(r);
+  const marks = off.filter((x) => x.block.cache_control).length;
+  const same = off.length === on.length && off.every((x, i) => bytes(x.block) === bytes(on[i].block));
+  if (marks || !same) { failed++; console.log(`FAIL ${name} with PROMPT_CACHE=off: ${marks} markers left${same ? "" : ", content changed"}`); }
+  else console.log(`ok   ${name} with PROMPT_CACHE=off: same content, no markers`);
+}
 
 if (failed) { console.log(`\n${failed} layout check(s) failed.`); process.exit(1); }
 console.log("\nAll cached layouts keep a stable prefix.");

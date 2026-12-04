@@ -308,26 +308,42 @@ function scopeStable(s: Sess): string {
   return `QUESTION: ${s.question}\nLEVEL: ${s.level}\nAGREED SCOPE (hidden spec revealed in the debrief):\n${stableStringify(s.spec, 1)}\nCLARIFICATIONS AND FACTS STATED IN THE INTERVIEW (canon):\n${s.facts.map((f) => "- " + f).join("\n") || "- none"}`;
 }
 
+/* Stored once after the interview and never rebuilt, so their own key order is stable. */
+const solutionBlock = (s: Sess): TextBlock => ({ type: "text", text: `MODEL SOLUTION (JSON):\n${JSON.stringify(s.solution?.model)}` });
+
 export function deepRequest(s: Sess, title: string, extra?: string): ClaudeRequest {
   return {
     system: [
       { type: "text", text: SAM_FIXED, cache_control: H1 },
       { type: "text", text: scopeStable(s), cache_control: H1 },
-      // The model solution is stored once and never rebuilt, so its own key order is stable.
-      { type: "text", text: `MODEL SOLUTION (JSON):\n${JSON.stringify(s.solution?.model)}`, cache_control: M5 },
+      { ...solutionBlock(s), cache_control: H1 },
     ],
     messages: [{ role: "user", content: [{ type: "text", text: `The candidate wants a DEEP DIVE into one part of the model solution.\n\nDEEP DIVE TOPIC: ${title}${extra ? "\n" + extra : ""}\n\n${SAM_DEEP_ASK}` }] }],
     promptVersion: SAM_DEEP_VERSION,
   };
 }
 
+/* Follow-ups see everything the old single-string prompt gave Sam: the model solution, the comparison,
+   the debrief and the transcript. All of it is fixed once the interview is over, so it sits in the
+   cached system blocks; only the chat with Sam grows. The model-solution block is shared with deep dives. */
 export function followRequest(s: Sess, msg: string): ClaudeRequest {
   const turns = s.followups.map((f) => ({ role: f.who === "me" ? "user" as const : "assistant" as const, text: f.text }));
+  const context = `${SAM_FOLLOW}
+
+COMPARISON WITH THE CANDIDATE (JSON):
+${JSON.stringify(s.solution?.cmp)}
+
+DEBRIEF:
+${JSON.stringify(s.debrief)}
+
+INTERVIEW TRANSCRIPT (for reference):
+${transcriptText(s).slice(-60000)}`;
   return {
     system: [
       { type: "text", text: SAM_FIXED, cache_control: H1 },
       { type: "text", text: scopeStable(s), cache_control: H1 },
-      { type: "text", text: SAM_FOLLOW },
+      solutionBlock(s),
+      { type: "text", text: context, cache_control: H1 },
     ],
     messages: [...history(turns, "[Follow-up chat starts.]"), { role: "user", content: [{ type: "text", text: `NEW REQUEST FROM THE CANDIDATE:\n${msg}\n\n${SAM_FOLLOW_ASK}` }] }],
     promptVersion: SAM_FOLLOW_VERSION,

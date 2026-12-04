@@ -346,6 +346,20 @@ To measure the saving, run the same interview twice and compare them with `npm r
 
 The setting is read once when the server starts, so restart it between the two runs.
 
+**Or replay an interview you already did.** `npm run replay` sends a recorded interview's turns to Claude again, without the app, so you don't have to retype it. The input can be either of these:
+- the JSON from *Settings → Export history*, which is exact: hidden spec, level and timestamps included;
+- a transcript copied from a session page as plain text. That has no hidden spec, level or board, so the script uses placeholders.
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...   # the script doesn't read .env.local
+npm run replay -- logs/news-feed.txt --dry-run          # check the turns it found, no API calls
+npm run replay -- logs/news-feed.txt                    # caching on
+PROMPT_CACHE=off npm run replay -- logs/news-feed.txt   # caching off
+npm run llm:report
+```
+
+Each turn reuses Alex's recorded replies, not new ones, so both runs send identical prompts and the comparison measures caching alone. `--turns <n>` limits the run, and `--delay <sec>` waits between turns to mimic real pauses. A replay runs faster than a real interview, so every turn stays inside the 5-minute cache window. Run caching on first, or an hour after the live interview, so the original interview's 1-hour cache doesn't make turn 1 look cheaper.
+
 ## Deploying
 
 - **The app:** any Node host works. On Vercel: import the repo, add the environment variables, deploy. API routes allow up to 300 s, since a debrief or model solution can take one to three minutes. Set `ACCESS_CODE` if the site is public.
@@ -362,6 +376,7 @@ The setting is read once when the server starts, so restart it between the two r
 | `npm run questions:check` | Validates every file in `questions/` |
 | `npm run question:new -- "Design …"` | Creates a new question from the template |
 | `npm run check:cache` | Checks the cached prompt layouts stay stable from turn to turn (no API calls) |
+| `npm run replay -- <file>` | Replays a recorded interview against Claude to measure caching (see [Prompt caching](#prompt-caching)) |
 | `npm run llm:report` | Summarises the Claude call log: cost, time to first token, cache hit rate, outcomes |
 
 ## Acknowledgements

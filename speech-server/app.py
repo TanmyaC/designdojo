@@ -99,7 +99,7 @@ app = FastAPI(title="Design Dojo speech server", docs_url=None, redoc_url=None, 
 async def request_log(request: Request, call_next):
     """One JSON line per request, carrying the X-Request-Id the Next.js server sends,
     so a request can be followed across both services by searching for that ID."""
-    rid = request.headers.get("x-request-id", "")[:64]
+    rid = re.sub(r"[^A-Za-z0-9._-]", "", request.headers.get("x-request-id", ""))[:64]
     t0 = time.time()
     status = 500
     try:
@@ -107,8 +107,10 @@ async def request_log(request: Request, call_next):
         status = response.status_code
         return response
     finally:
-        log.log(logging.ERROR if status >= 500 else logging.INFO, json.dumps({
-            "evt": "speech_request", "request_id": rid, "method": request.method, "path": request.url.path,
+        # 503 means overloaded or starting up: a warning; other 5xx are failures.
+        level = logging.WARNING if status == 503 else logging.ERROR if status >= 500 else logging.INFO
+        log.log(level, json.dumps({
+            "type": "speech_request", "request_id": rid, "method": request.method, "path": request.url.path,
             "status": status, "latency_ms": round((time.time() - t0) * 1000),
         }))
 

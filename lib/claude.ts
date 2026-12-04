@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { checkAccess } from "./server";
+import { clip, countAttempts, countingFetch, levelFor, log, withRequest } from "./observe";
 import { logCall, summarize, type Outcome } from "./usage";
 import { USAGE_MARKER, type UsageSummary } from "./usage-shared";
 
@@ -14,7 +15,7 @@ export class AppError extends Error {
 let client: Anthropic | null = null;
 function api(): Anthropic {
   if (!client) {
-    try { client = new Anthropic(); }
+    try { client = new Anthropic({ fetch: countingFetch }); }
     catch (e) { throw new AppError("server_key", "No Anthropic credentials found: set ANTHROPIC_API_KEY or run `ant auth login`. " + String((e as Error)?.message || ""), 500); }
   }
   return client;
@@ -111,7 +112,7 @@ export function parseJSON<T>(text: string): T {
 }
 
 /* Times one call and writes its llm_call log line. */
-function tracker(req: ClaudeRequest, effort: Effort, maxTokens: number, meta?: CallMeta) {
+function tracker(req: ClaudeRequest, effort: Effort, maxTokens: number, meta: CallMeta | undefined, counter: { attempts: number }) {
   const t0 = Date.now();
   let ttft: number | undefined, msg: Anthropic.Beta.BetaMessage | undefined, requestId: string | null | undefined;
   return {
@@ -127,7 +128,7 @@ function tracker(req: ClaudeRequest, effort: Effort, maxTokens: number, meta?: C
         cache_read_input_tokens: u?.cache_read_input_tokens ?? undefined, output_tokens: u?.output_tokens,
         cache_write_1h_tokens: u?.cache_creation?.ephemeral_1h_input_tokens,
         ttft_ms: ttft, total_ms: Date.now() - t0, stop_reason: msg?.stop_reason, refusal_category: msg?.stop_details?.category ?? null,
-        outcome, request_id: requestId, cost_usd: msg ? summarize(msg.model, msg.usage).costUSD : undefined,
+        outcome, attempts: counter.attempts, anthropic_request_id: requestId, cost_usd: msg ? summarize(msg.model, msg.usage).costUSD : undefined,
       });
     },
   };
@@ -143,26 +144,28 @@ interface AskOpts<T> {
 export async function askJSON<T>(prompt: string | ClaudeRequest, opts: AskOpts<T> = {}): Promise<{ data: T; usage?: UsageSummary }> {
   const effort = opts.effort || "medium", maxTokens = opts.maxTokens || 32000;
   const req = toRequest(prompt, opts.image);
-  const t = tracker(req, effort, maxTokens, opts.meta);
-  let outcome: Outcome = "error";
-  try {
-    const stream = api().beta.messages.stream(params(req, effort, maxTokens), { signal: opts.signal });
-    stream.on("text", t.onText);
-    const msg = await stream.finalMessage();
-    t.done(msg, stream.request_id);
-    const data = parseJSON<T>(textOf(msg));
-    outcome = "ok";
-    return { data, usage: t.usage() };
-  } catch (e) {
-    const err = mapError(e);
-    if (err.code === "invalid_json" && opts.salvage) {
-      const r = opts.salvage(err.raw);
-      if (r) { outcome = "salvaged"; return { data: r, usage: t.usage() }; }
-    }
-    outcome = outcomeOf(err);
-    err.usage = t.usage();
-    throw err;
-  } finally { t.log(outcome); }
+  return countAttempts(async (counter) => {
+    const t = tracker(req, effort, maxTokens, opts.meta, counter);
+    let outcome: Outcome = "error";
+    try {
+      const stream = api().beta.messages.stream(params(req, effort, maxTokens), { signal: opts.signal });
+      stream.on("text", t.onText);
+      const msg = await stream.finalMessage();
+      t.done(msg, stream.request_id);
+      const data = parseJSON<T>(textOf(msg));
+      outcome = "ok";
+      return { data, usage: t.usage() };
+    } catch (e) {
+      const err = mapError(e);
+      if (err.code === "invalid_json" && opts.salvage) {
+        const r = opts.salvage(err.raw);
+        if (r) { outcome = "salvaged"; return { data: r, usage: t.usage() }; }
+      }
+      outcome = outcomeOf(err);
+      err.usage = t.usage();
+      throw err;
+    } finally { t.log(outcome); }
+  });
 }
 
 /* Stream plain text (Markdown) back to the browser as it is written. On success the stream ends
@@ -172,34 +175,43 @@ export function streamText(prompt: string | ClaudeRequest, opts: { effort?: Effo
   const effort = opts.effort || "medium", maxTokens = opts.maxTokens || 16000;
   const req = toRequest(prompt);
   return new ReadableStream({
-    async start(ctrl) {
-      const t = tracker(req, effort, maxTokens, opts.meta);
-      let outcome: Outcome = "error";
-      try {
-        const stream = api().beta.messages.stream(params(req, effort, maxTokens), { signal: opts.signal });
-        stream.on("text", (s) => { t.onText(); ctrl.enqueue(enc.encode(s)); });
-        const msg = await stream.finalMessage();
-        t.done(msg, stream.request_id);
-        outcome = msg.stop_reason === "refusal" ? "refused" : msg.stop_reason === "max_tokens" ? "truncated" : "ok";
-        if (outcome === "refused") ctrl.enqueue(enc.encode("\n\n_Claude declined to answer this one. Try rephrasing it._"));
-        const u = t.usage();
-        if (u) ctrl.enqueue(enc.encode(`\n${USAGE_MARKER}${JSON.stringify(u)}]]`));
-        ctrl.close();
-      } catch (e) {
-        const err = mapError(e);
-        outcome = outcomeOf(err);
-        ctrl.enqueue(enc.encode(`\n\n[[error:${err.code}]]`));
-        ctrl.close();
-      } finally { t.log(outcome); }
+    start(ctrl) {
+      return countAttempts(async (counter) => {
+        const t = tracker(req, effort, maxTokens, opts.meta, counter);
+        let outcome: Outcome = "error";
+        try {
+          const stream = api().beta.messages.stream(params(req, effort, maxTokens), { signal: opts.signal });
+          stream.on("text", (s) => { t.onText(); ctrl.enqueue(enc.encode(s)); });
+          const msg = await stream.finalMessage();
+          t.done(msg, stream.request_id);
+          outcome = msg.stop_reason === "refusal" ? "refused" : msg.stop_reason === "max_tokens" ? "truncated" : "ok";
+          if (outcome === "refused") ctrl.enqueue(enc.encode("\n\n_Claude declined to answer this one. Try rephrasing it._"));
+          const u = t.usage();
+          if (u) ctrl.enqueue(enc.encode(`\n${USAGE_MARKER}${JSON.stringify(u)}]]`));
+          ctrl.close();
+        } catch (e) {
+          const err = mapError(e);
+          outcome = outcomeOf(err);
+          ctrl.enqueue(enc.encode(`\n\n[[error:${err.code}]]`));
+          ctrl.close();
+        } finally { t.log(outcome); }
+      });
     },
   });
 }
 
-/* Shared request guard: optional access code, JSON body, error mapping. */
+/* Shared request guard: request ID and logging, optional access code, JSON body, error mapping. */
 export async function handle(req: Request, fn: (body: any) => Promise<Response>): Promise<Response> { // eslint-disable-line @typescript-eslint/no-explicit-any
-  const denied = checkAccess(req); if (denied) return denied;
-  let body: unknown;
-  try { body = await req.json(); } catch { return Response.json({ error: { code: "bad_request", message: "Invalid JSON body" } }, { status: 400 }); }
-  try { return await fn(body); }
-  catch (e) { const err = mapError(e); return Response.json({ error: { code: err.code, message: err.message, raw: err.raw?.slice(0, 4000) } }, { status: err.status }); }
+  return withRequest(req, async () => {
+    const denied = checkAccess(req); if (denied) return denied;
+    let body: unknown;
+    try { body = await req.json(); } catch { return Response.json({ error: { code: "bad_request", message: "Invalid JSON body" } }, { status: 400 }); }
+    try { return await fn(body); }
+    catch (e) {
+      const err = mapError(e);
+      // err.raw (the model's reply) is deliberately not logged: it can contain the candidate's words.
+      log(levelFor(err.status), "error", { code: err.code, status: err.status, message: clip(err.message) });
+      return Response.json({ error: { code: err.code, message: err.message, raw: err.raw?.slice(0, 4000) } }, { status: err.status });
+    }
+  });
 }

@@ -3,6 +3,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { UsageSummary } from "./usage-shared";
+import { requestId, type Level } from "./observe";
 
 /* List prices in US dollars per million tokens. Cache writes cost 1.25x input (5-minute TTL)
    or 2x input (1-hour TTL). Check https://platform.claude.com/docs/en/about-claude/pricing when
@@ -57,15 +58,26 @@ export interface LlmCallEvent {
   input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; output_tokens?: number;
   cache_write_1h_tokens?: number;
   ttft_ms?: number; total_ms: number; stop_reason?: string | null; refusal_category?: string | null;
-  outcome: Outcome; request_id?: string | null; cost_usd?: number | null;
+  outcome: Outcome; cost_usd?: number | null;
+  attempts?: number;                         // HTTP attempts, counting the SDK's automatic retries
+  anthropic_request_id?: string | null;      // Anthropic's ID for the call, for their support
 }
 
 const LOG_FILE = process.env.LLM_LOG_FILE || (process.env.NODE_ENV !== "production" ? "logs/llm.jsonl" : "");
 const warned = new Set<string>();
 
+/* Calls that worked but deserve a look are "warn": recovered, cut off, declined, rate limited or retried. */
+function levelOf(e: LlmCallEvent): Level {
+  if (e.outcome === "error" || e.outcome === "invalid_json") return "error";
+  if (e.outcome === "ok" || e.outcome === "cancelled") return (e.attempts ?? 1) > 1 ? "warn" : "info";
+  return "warn";
+}
+
 export function logCall(e: LlmCallEvent): void {
-  const line = JSON.stringify({ type: "llm_call", ...e });
-  console.log(line);
+  // request_id is this app's ID for the API request (shared with its http_request and error lines).
+  const level = levelOf(e);
+  const line = JSON.stringify({ type: "llm_call", level, request_id: requestId(), ...e });
+  if (level === "error") console.error(line); else console.log(line);
   if (e.model_served && e.cost_usd == null && !warned.has(e.model_served)) {
     warned.add(e.model_served);
     console.warn(`[usage] no price for ${e.model_served}; add it to PRICES in lib/usage.ts`);

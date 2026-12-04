@@ -4,7 +4,11 @@ import { boardToText } from "./board";
 import { elapsedMin, historyBrief, store } from "./store";
 import { USAGE_MARKER, type UsageSummary } from "./usage-shared";
 
-export class ApiError extends Error { constructor(public code: string, message?: string) { super(message || code); } }
+/** `ref` is the server's request ID (X-Request-Id). Shown to the user so a report can be matched to the server logs. */
+export class ApiError extends Error { constructor(public code: string, message?: string, public ref?: string) { super(message || code); } }
+
+/** The request ID the server sent back, if any. */
+export function refOf(r: Response): string | undefined { return r.headers.get("x-request-id") || undefined; }
 
 const COPY: Record<string, string> = {
   rate_limited: "Too many requests right now. Wait a moment, then try again.",
@@ -23,7 +27,10 @@ const COPY: Record<string, string> = {
 };
 export function errCopy(e: unknown): string {
   const c = e instanceof ApiError ? e.code : "";
-  return COPY[c] || "Something went wrong reaching Claude. Try again.";
+  const text = COPY[c] || "Something went wrong reaching Claude. Try again.";
+  // The first 8 characters are enough to find the request in the logs (search for them as text).
+  const ref = e instanceof ApiError && e.ref && c !== "cancelled" ? ` (Ref: ${e.ref.slice(0, 8)})` : "";
+  return text + ref;
 }
 
 /** Headers every API call needs (the optional access code). */
@@ -49,7 +56,7 @@ async function post(path: string, body: unknown, signal?: AbortSignal, retried =
   if (!r.ok) {
     let code = "unknown", msg = "";
     try { const j = await r.json(); code = j?.error?.code || code; msg = j?.error?.message || ""; } catch { /* ignore */ }
-    throw new ApiError(code, msg);
+    throw new ApiError(code, msg, refOf(r));
   }
   return r;
 }
@@ -72,7 +79,7 @@ export async function postStream(path: string, body: unknown, onText: (all: stri
     const { done, value } = await reader.read(); if (done) break;
     all += dec.decode(value, { stream: true });
     const m = all.match(/\[\[error:([a-z_]+)\]\]$/);
-    if (m) throw new ApiError(m[1]);
+    if (m) throw new ApiError(m[1], undefined, refOf(r));
     onText(visible());
   }
   const i = all.lastIndexOf("\n" + USAGE_MARKER);

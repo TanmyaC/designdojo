@@ -71,7 +71,7 @@ Each model runs one job at a time, with a short, capped waiting line in front of
 - **Line full:** the job is refused at once (503 `busy`). The app turns voice off for that person with a message, and the interview carries on in text. They can turn voice back on.
 - **Waited too long:** the app sends each job's deadline (`X-Deadline-Ms`, just under its own timeout). A job still waiting when it passes is dropped without running (503 `expired`), so nobody's turn is spent on audio no one will hear.
 
-Every job writes one timing line, for example `job stt ok wait_ms=40 run_ms=2310 ahead=0 audio_s=8.4 rtf=0.27`, and `GET /health` shows live counts. `wait_ms` is the number to watch: when the slowest 1 in 20 jobs waits more than about a second, it's time for more capacity. The comment above `ModelQueue` in [`app.py`](app.py) explains every field, gives the capacity arithmetic and has ready-made commands for the numbers.
+Every job writes one timing line, for example `job stt ok wait_ms=40 run_ms=2310 ahead=0 audio_s=8.4 rtf=0.27`, and `GET /health` shows live counts. When the app sent an `X-Request-Id`, the line ends with `request_id=…`, the same ID as in the app's logs, and every request also gets a JSON `speech_request` line with its status and time. `wait_ms` is the number to watch: when the slowest 1 in 20 jobs waits more than about a second, it's time for more capacity. The comment above `ModelQueue` in [`app.py`](app.py) explains every field, gives the capacity arithmetic and has ready-made commands for the numbers.
 
 The next steps, in order, as the logs ask for them:
 

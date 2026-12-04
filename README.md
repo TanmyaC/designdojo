@@ -30,6 +30,7 @@ An AI interviewer scopes the problem with you, watches your whiteboard, pushes o
 - [Configuration](#configuration)
 - [Architecture](#architecture)
 - [Cost](#cost)
+- [Observability](#observability)
 - [Deploying](#deploying)
 - [Scripts](#scripts)
 - [Testing](#testing)
@@ -256,6 +257,8 @@ All settings are server-side environment variables, in `.env.local` locally or i
 | `LLM_LOG_FILE` | No | Where to write the Claude call log ([Cost](#cost)). Defaults to `logs/llm.jsonl` in development and is off in production unless set. |
 | `PROMPT_CACHE` | No | Set to `off` to send every prompt without its cache markers. The prompt content stays the same, so it's only useful for measuring what caching saves, or as an off switch. |
 
+What the server logs, and how to read it, is in [Observability](#observability).
+
 ## Architecture
 
 ```mermaid
@@ -287,7 +290,7 @@ The browser holds all state and sends the relevant part of a session with each r
 | `POST /api/sam` | Streams deep dives and follow-up answers | medium |
 | `/api/speech/*` | Status, text to speech, speech to text (proxied to the speech server) | — |
 
-Every Claude call streams under the hood, so long generations don't time out. If a safety classifier declines a request, it's retried on a fallback model within the same call. Model replies are normalized before rendering, so an unexpected shape can't break a page. Interview turns and Sam's answers use [prompt caching](#prompt-caching), and every call is logged with its tokens, timing and estimated cost.
+Every Claude call streams under the hood, so long generations don't time out. If a safety classifier declines a request, it's retried on a fallback model within the same call. Model replies are normalized before rendering, so an unexpected shape can't break a page. Interview turns and Sam's answers use [prompt caching](#prompt-caching). Every request, Claude call and speech call is logged with a shared request ID ([Observability](#observability)).
 
 ```
 app/                    Pages and API routes
@@ -299,6 +302,8 @@ lib/
   prompts.ts            Prompt builders (text in prompt-text.json)
   claude.ts             Anthropic SDK client: streaming, JSON parsing, errors, fallbacks, call timing
   usage.ts              Price table, cost per call, the llm_call log (usage-shared.ts: totals for the UI)
+  observe.ts            Request IDs and the http_request, speech_call and error log lines
+  speech.ts             Server-side client for the speech server: per-service addresses, deadlines, busy handling
   catalog*.{ts,mjs}     Reads and validates the question catalog
   voice.ts              Browser voice: playback, voice detection, transcription
   store.ts              localStorage persistence
@@ -396,9 +401,82 @@ npm run llm:report
 
 Each turn reuses Alex's recorded replies, not new ones, so both runs send identical prompts and the comparison measures caching alone. `--turns <n>` limits the run, and `--delay <sec>` waits between turns to mimic real pauses. A replay runs faster than a real interview, so every turn stays inside the 5-minute cache window. Run caching on first, or an hour after the live interview, so the original interview's 1-hour cache doesn't make turn 1 look cheaper.
 
+## Observability
+
+The server writes one JSON line per event to its console: every API request, every Claude call, every call to the speech server and every error. All lines from the same API request share a `request_id`, so you can follow one request from the browser, through the route, to Claude and the speech server. The lines hold numbers, codes and labels only, never prompts, transcripts, replies or audio.
+
+### What gets logged
+
+| `type` | Written by | One line per | Key fields |
+|---|---|---|---|
+| `http_request` | `lib/observe.ts` | API request | `route`, `method`, `status`, `latency_ms` |
+| `llm_call` | `lib/usage.ts` | Claude call | token counts including cache reads and writes, `cost_usd`, `outcome`, `stop_reason`, `model_requested` and `model_served`, `attempts`, `ttft_ms`, `total_ms` |
+| `speech_call` | `lib/observe.ts` | call to the speech server | `service` (`stt` or `tts`), `path`, `status`, `latency_ms`, `outcome`, `error_code` |
+| `error` | `lib/observe.ts` | error the server turns into an error response | `code`, `status`, `message` (at most 300 characters) |
+| `speech_request` | `speech-server/app.py` | request the speech server receives | `path`, `status`, `latency_ms` |
+| `job …` (timing line) | `speech-server/app.py` | speech job | `wait_ms` (queue), `run_ms` (model), `ahead`, `rtf`, and `request_id=…` |
+
+Every line from the app also has `ts`, `level` (`info`, `warn` or `error`) and `request_id`. Error lines go to stderr, everything else to stdout. The speech server prints its own time and level in front of each line; its `speech_request` lines are JSON with a `request_id` field, and its `job` lines end with `request_id=…`. Its logs are separate from the app's (`docker compose logs speech`). In development, `llm_call` lines are also written to `logs/llm.jsonl`, which `npm run llm:report` reads ([Cost](#cost)).
+
+A few fields are worth knowing about:
+
+- **`attempts`** counts the Claude SDK's automatic retries (up to 2, after rate limits, server errors and dropped connections). Above 1 means the user waited longer than one call takes, and retried calls may have used tokens.
+- **`model_served`** differs from `model_requested` when the server-side fallback answered because Claude declined.
+- **`level: "warn"`** on an `llm_call` marks a call that returned something but deserves a look: recovered from malformed JSON (`salvaged`), cut off (`truncated`), declined (`refused`), rate limited or retried.
+- **`anthropic_request_id`** is Anthropic's own ID for the call. Quote it to Anthropic support.
+
+### Following one request
+
+1. Each API request gets a random ID. A caller's own `X-Request-Id` header is reused only if it is 8–64 letters, digits, `.`, `_` or `-`; anything else is replaced.
+2. The server returns the ID in the `X-Request-Id` response header and sends it to the speech server.
+3. Error messages in the app end with the ID's first 8 characters, for example `(Ref: 3f2a9c1e)`.
+4. To see everything about that request, search the logs for those 8 characters:
+
+```bash
+grep 3f2a9c1e logs/app.log
+```
+
+For a voice request, search the speech server's log too, from the `speech-server/` folder:
+
+```bash
+docker compose logs speech | grep 3f2a9c1e
+```
+
+To keep the console output in a file while you work, run the app with `npm run dev 2>&1 | tee -a logs/app.log`.
+
+### Which signal answers which question
+
+| Question | Where to look |
+|---|---|
+| Why did this person's request fail? | `grep` their Ref: the `error` line has the code, the `llm_call` or `speech_call` line shows what failed upstream |
+| What does an interview cost, and is the cache working? | `npm run llm:report`, or the *Cost (est.)* column in History |
+| Is Claude slow, or retrying? | `ttft_ms` and `total_ms` on `llm_call`; `attempts` above 1 |
+| Did the fallback model answer? | `model_served` differs from `model_requested` |
+| Is voice failing? | `speech_call` lines with `outcome: "error"`; `busy` or `expired` means the speech server is out of capacity |
+| Why was voice slow? | `grep` the request ID in the speech server's log: its `job` line splits the time into `wait_ms` (waiting in line) and `run_ms` (the model) |
+| Is the speech server keeping up right now? | `GET /health` on the speech server shows each model's running and waiting jobs and totals per outcome; when to add capacity is in [`speech-server/README.md`](speech-server/README.md#busy-servers-timing-logs-and-scaling) |
+| Which routes return server errors? | `http_request` lines with `status` 500 or above |
+
+[docs/observability.md](docs/observability.md) has the full field reference and ready-made `jq` commands.
+
+### Known limits
+
+- **Streamed replies report success early.** `/api/sam` sends its headers before Claude finishes, so its `http_request` line says `200` even if the stream fails later. Its `llm_call` line has the real outcome and duration.
+- **Count only 5xx as server failures.** `401` (wrong access code), other `400`s and `499` (the user cancelled) are not. A `503` with code `speech_busy` is the speech queue turning people away on purpose: it is logged as a warning, but its `http_request` line still says `error`, because that person lost voice. Track it separately, as a capacity signal.
+- **Scripts have no request ID.** `llm_call` lines from `npm run replay` are not part of an API request, so they have no `request_id`.
+- **`cost_usd` is an estimate** from the list prices in `lib/usage.ts`. Your invoice on platform.claude.com is the real number.
+
+### Not covered yet
+
+- **Dashboards and alerts.** The logs are read by hand, with `jq` or `npm run llm:report`. Nothing graphs them or alerts anyone when errors rise.
+- **Tracing.** The request ID links one request's lines together, but does not show where the time went inside the request.
+- **The browser.** Errors in the page, and voice timing from the end of speech to Alex's first word, are not reported to the server.
+- **Answer quality.** Nothing measures whether Alex's questions or the debriefs are good: there is no feedback button and no evaluation set.
+
 ## Deploying
 
 - **The app:** any Node host works. On Vercel: import the repo, add the environment variables, deploy. API routes allow up to 300 s, since a debrief or model solution can take one to three minutes. Set `ACCESS_CODE` if the site is public.
+- **Logs:** both servers write to their console, so in production the lines appear in your host's log viewer (on Vercel, the project's Logs tab). Search there for a user's Ref. `logs/llm.jsonl` is off in production unless you set `LLM_LOG_FILE`. See [Observability](#observability).
 - **The speech server (optional):** run it on a VM behind HTTPS (for example with Caddy or nginx) with a long random `SPEECH_API_KEY`, and point `SPEECH_URL` at it. Browsers only allow the microphone on `https://` pages or `localhost`. See [`speech-server/README.md`](speech-server/README.md).
 
 ## Scripts

@@ -10,16 +10,18 @@ full the server answers 503 at once, and the app switches that person to text in
 SPEECH_MODELS chooses which models this process serves, so the same image can later run as two services.
 """
 import io
+import json
 import logging
 import os
 import re
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 
 import numpy as np
 import soundfile as sf
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -99,6 +101,7 @@ def _env_int(name: str, default: int) -> int:
 #   ahead    jobs already running or waiting when this one arrived.
 #   audio_s  seconds of audio heard (stt) or produced (tts).
 #   rtf      real-time factor = run time / audio length. 0.25 means 4x faster than real time. Lower is better.
+#   request_id  the app's X-Request-Id (when sent), the same ID as in the app's logs and the person's "Ref:".
 #
 # What to look at:
 #   1. wait_ms is the queue. Mostly 0 means the model is idle most of the time and there is room for more users.
@@ -117,6 +120,11 @@ def _env_int(name: str, default: int) -> int:
 #     | sed -E 's/.*wait_ms=([0-9]+).*/\1/' | sort -n | awk '{a[NR]=$1} END {print "p95 wait_ms:", a[int((NR-1)*0.95)+1]}'
 # Count refusals:  docker compose logs speech | grep -cE 'job (stt|tts) (busy|expired)'
 # Live counters without the logs: GET /health returns waiting, running and per-outcome totals for each model.
+
+
+# The X-Request-Id of the request being handled. Set by the request_log middleware; read by the job log
+# below, so a job line can be matched to the app's log lines for the same request.
+REQUEST_ID: ContextVar[str] = ContextVar("request_id", default="")
 
 
 class ModelQueue:
@@ -143,6 +151,9 @@ class ModelQueue:
         audio = extra.pop("audio_s", None)
         if audio:   # seconds of audio heard or produced, and how fast the model was compared with real time
             extra = {"audio_s": f"{audio:.1f}", "rtf": f"{run / audio:.2f}", **extra}
+        rid = REQUEST_ID.get()
+        if rid:
+            extra["request_id"] = rid
         fields = " ".join(f"{k}={v}" for k, v in extra.items())
         log.info("job %s %-7s wait_ms=%-4d run_ms=%-4d ahead=%d %s", self.name, outcome, wait * 1000, run * 1000, ahead, fields)
 
@@ -231,6 +242,27 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Design Dojo speech server", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def request_log(request: Request, call_next):
+    """One JSON line per request, carrying the X-Request-Id the Next.js server sends,
+    so a request can be followed across both services by searching for that ID."""
+    rid = re.sub(r"[^A-Za-z0-9._-]", "", request.headers.get("x-request-id", ""))[:64]
+    REQUEST_ID.set(rid)   # set before call_next, so the handler (and its job log line) inherits it
+    t0 = time.time()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        # 503 is the queue refusing on purpose (busy or expired): a warning, not a failure.
+        level = logging.WARNING if status == 503 else logging.ERROR if status >= 500 else logging.INFO
+        log.log(level, json.dumps({
+            "type": "speech_request", "request_id": rid, "method": request.method, "path": request.url.path,
+            "status": status, "latency_ms": round((time.time() - t0) * 1000),
+        }))
 
 
 def require_key(x_speech_key: str = Header(default="")):

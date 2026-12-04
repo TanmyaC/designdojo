@@ -4,7 +4,7 @@
    - Listener: microphone -> voice-activity detection (Silero, in the browser) -> each spoken segment
      -> /api/speech/stt (Whisper on the speech server) -> text. A long enough silence ends the turn. */
 import { marked } from "marked";
-import { ApiError, authHeaders } from "./api";
+import { ApiError, authHeaders, refOf } from "./api";
 
 /* ---------- status ---------- */
 export interface SpeechStatus { enabled: boolean; reason?: string; voices: { id: string; label: string }[]; defaultVoice?: string }
@@ -62,7 +62,7 @@ export class Speaker {
         method: "POST", signal: ac.signal, headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({ text, voice: opts.voice, speed: opts.speed ?? 1 }),
       });
-      if (!r.ok) { let code = "speech_unavailable"; try { code = (await r.json())?.error?.code || code; } catch { /* ignore */ } throw new ApiError(code); }
+      if (!r.ok) { let code = "speech_unavailable"; try { code = (await r.json())?.error?.code || code; } catch { /* ignore */ } throw new ApiError(code, undefined, refOf(r)); }
       return ctx.decodeAudioData(await r.arrayBuffer());
     };
     // A prefetch abandoned by stop() rejects with AbortError; mark it handled so it isn't an unhandled rejection.
@@ -125,7 +125,7 @@ async function transcribe(samples: Float32Array, prompt: string): Promise<string
   let r: Response;
   try { r = await fetch("/api/speech/stt", { method: "POST", body: form, headers: authHeaders() }); }
   catch { throw new ApiError("speech_unavailable"); }
-  if (!r.ok) { let code = "speech_unavailable"; try { code = (await r.json())?.error?.code || code; } catch { /* ignore */ } throw new ApiError(code); }
+  if (!r.ok) { let code = "speech_unavailable"; try { code = (await r.json())?.error?.code || code; } catch { /* ignore */ } throw new ApiError(code, undefined, refOf(r)); }
   return String((await r.json())?.text || "").trim();
 }
 

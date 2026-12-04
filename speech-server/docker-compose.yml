@@ -10,7 +10,27 @@ services:
       SPEECH_API_KEY: ${SPEECH_API_KEY:?Set SPEECH_API_KEY}
       WHISPER_MODEL: ${WHISPER_MODEL:-small.en}
       KOKORO_DEFAULT_VOICE: ${KOKORO_DEFAULT_VOICE:-af_heart}
+      SPEECH_MODELS: ${SPEECH_MODELS:-stt,tts}
+      STT_MAX_WAITING: ${STT_MAX_WAITING:-4}
+      TTS_MAX_WAITING: ${TTS_MAX_WAITING:-6}
     volumes:
       - models:/models
+
+  # Later, when the timing logs show transcription and Alex's voice slowing each other down: set
+  # SPEECH_MODELS=stt on the service above, uncomment this one, and point the app at both with
+  # SPEECH_STT_URL=http://127.0.0.1:8001 and SPEECH_TTS_URL=http://127.0.0.1:8002.
+  # Each service can then move to its own machine (or a GPU) on its own schedule.
+  # speech-tts:
+  #   image: designdojo-speech
+  #   restart: unless-stopped
+  #   ports:
+  #     - "127.0.0.1:8002:8001"
+  #   environment:
+  #     SPEECH_API_KEY: ${SPEECH_API_KEY:?Set SPEECH_API_KEY}
+  #     KOKORO_DEFAULT_VOICE: ${KOKORO_DEFAULT_VOICE:-af_heart}
+  #     SPEECH_MODELS: tts
+  #     TTS_MAX_WAITING: ${TTS_MAX_WAITING:-6}
+  #   volumes:
+  #     - models:/models
 volumes:
   models:

@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   out.append("audio", audio, "speech.wav");
   out.append("prompt", String(form.get("prompt") ?? "").slice(0, 300));
   try {
-    const r = await speechFetch("/stt", { method: "POST", body: out, timeoutMs: 60000 });
+    const r = await speechFetch("stt", "/stt", { method: "POST", body: out, timeoutMs: 60000, signal: req.signal });
     const j = await r.json();
     return Response.json({ text: String(j.text ?? ""), duration: j.duration });
   } catch (e) { return speechErrorResponse(e); }

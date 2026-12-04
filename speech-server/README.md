@@ -51,6 +51,8 @@ SPEECH_API_KEY=dev uvicorn app:app --host 127.0.0.1 --port 8001
 | `WHISPER_MODEL` | `small.en` | Transcription model. `base.en` is faster and less accurate; `medium.en` or `large-v3-turbo` are more accurate and want a GPU. |
 | `KOKORO_DEFAULT_VOICE` | `af_heart` | Alex's voice when the person hasn't picked one. See `GET /voices`. |
 | `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE` | auto | Force `cpu`/`cuda` and e.g. `int8`/`float16`. |
+| `SPEECH_MODELS` | `stt,tts` | Which models this server loads and serves. Set `stt` or `tts` to run them as two services. |
+| `STT_MAX_WAITING`, `TTS_MAX_WAITING` | `4`, `6` | How many jobs may wait for each model. One more is refused at once and that person switches to text. Size it as the wait you'll accept divided by the time of one job. |
 
 ## What to expect on CPU
 
@@ -62,6 +64,21 @@ Measured on a 4-core cloud CPU with the defaults:
 
 A GPU isn't needed for one person practising. For several people interviewing at once, use a bigger machine or a GPU: the server handles one speech job at a time per model.
 
+## Busy servers, timing logs and scaling
+
+Each model runs one job at a time, with a short, capped waiting line in front of it:
+
+- **Line full:** the job is refused at once (503 `busy`). The app turns voice off for that person with a message, and the interview carries on in text. They can turn voice back on.
+- **Waited too long:** the app sends each job's deadline (`X-Deadline-Ms`, just under its own timeout). A job still waiting when it passes is dropped without running (503 `expired`), so nobody's turn is spent on audio no one will hear.
+
+Every job writes one timing line, for example `job stt ok wait_ms=40 run_ms=2310 ahead=0 audio_s=8.4 rtf=0.27`, and `GET /health` shows live counts. `wait_ms` is the number to watch: when the slowest 1 in 20 jobs waits more than about a second, it's time for more capacity. The comment above `ModelQueue` in [`app.py`](app.py) explains every field, gives the capacity arithmetic and has ready-made commands for the numbers.
+
+The next steps, in order, as the logs ask for them:
+
+1. **A bigger machine.** More cores make each job faster.
+2. **Two services.** Run the same image twice with `SPEECH_MODELS=stt` and `SPEECH_MODELS=tts`, and set `SPEECH_STT_URL` and `SPEECH_TTS_URL` on the app (there's a commented example in `docker-compose.yml`). No code changes.
+3. **More copies or a GPU.** The server keeps nothing between requests, so copies can sit behind a load balancer; a GPU makes each job several times faster.
+
 ## Deploying with the website
 
 The browser only allows the microphone on `https://` pages (or `localhost`), which a hosted site like Vercel already has.
@@ -71,11 +88,11 @@ The browser only allows the microphone on `https://` pages (or `localhost`), whi
 
 ## API
 
-All routes except `/health` need the `X-Speech-Key` header.
+All routes except `/health` need the `X-Speech-Key` header. `POST /tts` and `POST /stt` also accept `X-Deadline-Ms`: how many milliseconds the caller will wait. A job still waiting when it runs out is dropped with 503 `{"detail": {"code": "expired"}}`; a full waiting line answers 503 `{"detail": {"code": "busy"}}`.
 
 | Route | In | Out |
 |---|---|---|
-| `GET /health` | | `{ok, tts, stt, device}` |
+| `GET /health` | | `{ok, serves, tts, stt, device, queues}`; `queues` has `running`, `waiting` and totals of `ok`, `busy`, `expired`, `error` per model |
 | `GET /voices` | | `{default, voices: [{id, label}]}` |
 | `POST /tts` | JSON `{text, voice?, speed?}` (max 2,000 characters, speed 0.6–1.6) | `audio/wav`, 24 kHz mono |
 | `POST /stt` | multipart `audio` (WAV, ideally 16 kHz mono, max 10 MB) and optional `prompt` | `{text, duration}` |

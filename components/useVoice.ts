@@ -39,6 +39,14 @@ export function useVoice(o: Opts) {
 
   const fail = useCallback((e: ApiError) => {
     if (e.code === "speech_input") { latest.current.toast(errCopy(e)); return; }
+    // The speech server refused because its waiting line is full: switch to text now rather than retrying,
+    // which would only add load. The candidate can turn voice back on from the room.
+    if (e.code === "speech_busy") {
+      failures.current = 0;
+      setOn(false); speaker.current?.stop(); listener.current?.pause();
+      latest.current.toast(errCopy(e));
+      return;
+    }
     failures.current += 1;
     if (failures.current >= 2) {
       setOn(false); speaker.current?.stop(); listener.current?.pause();

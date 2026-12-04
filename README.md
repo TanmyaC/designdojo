@@ -252,6 +252,7 @@ All settings are server-side environment variables, in `.env.local` locally or i
 | `ACCESS_CODE` | No | Visitors must enter this code before Alex will talk to them. Recommended for any public deployment. |
 | `SPEECH_URL` | No | URL of the speech server, e.g. `http://127.0.0.1:8001`. Leave unset for text-only interviews. |
 | `SPEECH_API_KEY` | With `SPEECH_URL` | The shared secret the speech server was started with. |
+| `SPEECH_STT_URL`, `SPEECH_TTS_URL` | No | Separate addresses for transcription and Alex's voice, when they run as two services. Each defaults to `SPEECH_URL`. |
 | `LLM_LOG_FILE` | No | Where to write the Claude call log ([Cost](#cost)). Defaults to `logs/llm.jsonl` in development and is off in production unless set. |
 | `PROMPT_CACHE` | No | Set to `off` to send every prompt without its cache markers. The prompt content stays the same, so it's only useful for measuring what caching saves, or as an off switch. |
 

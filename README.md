@@ -32,6 +32,7 @@ An AI interviewer scopes the problem with you, watches your whiteboard, pushes o
 - [Cost](#cost)
 - [Deploying](#deploying)
 - [Scripts](#scripts)
+- [Testing](#testing)
 - [Acknowledgements](#acknowledgements)
 
 ## What it is
@@ -412,6 +413,10 @@ Each turn reuses Alex's recorded replies, not new ones, so both runs send identi
 | `npm run check:cache` | Checks the cached prompt layouts stay stable from turn to turn (no API calls) |
 | `npm run replay -- <file>` | Replays a recorded interview against Claude to measure caching (see [Prompt caching](#prompt-caching)) |
 | `npm run llm:report` | Summarises the Claude call log: cost, time to first token, cache hit rate, outcomes |
+
+## Testing
+
+[`TESTING.md`](TESTING.md) covers how to check a change: the offline checks (`npm run lint`, `npm run check:cache`, `npm run build`), a manual interview with the call log, and replaying a recorded interview with `npm run replay` to compare caching on and off. It ends with a checklist for pull requests.
 
 ## Acknowledgements
 

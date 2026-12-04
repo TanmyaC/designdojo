@@ -101,6 +101,7 @@ def _env_int(name: str, default: int) -> int:
 #   ahead    jobs already running or waiting when this one arrived.
 #   audio_s  seconds of audio heard (stt) or produced (tts).
 #   rtf      real-time factor = run time / audio length. 0.25 means 4x faster than real time. Lower is better.
+#   request_id  the app's X-Request-Id (when sent), the same ID as in the app's logs and the person's "Ref:".
 #
 # What to look at:
 #   1. wait_ms is the queue. Mostly 0 means the model is idle most of the time and there is room for more users.

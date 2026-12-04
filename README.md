@@ -253,6 +253,7 @@ All settings are server-side environment variables, in `.env.local` locally or i
 | `ACCESS_CODE` | No | Visitors must enter this code before Alex will talk to them. Recommended for any public deployment. |
 | `SPEECH_URL` | No | URL of the speech server, e.g. `http://127.0.0.1:8001`. Leave unset for text-only interviews. |
 | `SPEECH_API_KEY` | With `SPEECH_URL` | The shared secret the speech server was started with. |
+| `SPEECH_STT_URL`, `SPEECH_TTS_URL` | No | Separate addresses for transcription and Alex's voice, when they run as two services. Each defaults to `SPEECH_URL`. |
 | `LLM_LOG_FILE` | No | Where to write the Claude call log ([Cost](#cost)). Defaults to `logs/llm.jsonl` in development and is off in production unless set. |
 | `PROMPT_CACHE` | No | Set to `off` to send every prompt without its cache markers. The prompt content stays the same, so it's only useful for measuring what caching saves, or as an off switch. |
 
@@ -408,9 +409,10 @@ The server writes one JSON line per event to its console: every API request, eve
 |---|---|---|---|
 | `http_request` | `lib/observe.ts` | API request | `route`, `method`, `status`, `latency_ms` |
 | `llm_call` | `lib/usage.ts` | Claude call | token counts including cache reads and writes, `cost_usd`, `outcome`, `stop_reason`, `model_requested` and `model_served`, `attempts`, `ttft_ms`, `total_ms` |
-| `speech_call` | `lib/observe.ts` | call to the speech server | `path`, `status`, `latency_ms`, `outcome`, `error_code` |
+| `speech_call` | `lib/observe.ts` | call to the speech server | `service` (`stt` or `tts`), `path`, `status`, `latency_ms`, `outcome`, `error_code` |
 | `error` | `lib/observe.ts` | error the server turns into an error response | `code`, `status`, `message` (at most 300 characters) |
 | `speech_request` | `speech-server/app.py` | request the speech server receives | `path`, `status`, `latency_ms` |
+| `job …` (timing line) | `speech-server/app.py` | speech job | `wait_ms` (queue), `run_ms` (model), `ahead`, `rtf`, and `request_id=…` |
 
 Every line from the app also has `ts`, `level` (`info`, `warn` or `error`) and `request_id`. Error lines go to stderr, everything else to stdout. The speech server prints its own time and level in front of each JSON line, and puts the ID in the JSON as `request_id`. In development, `llm_call` lines are also written to `logs/llm.jsonl`, which `npm run llm:report` reads ([Cost](#cost)).
 
@@ -442,7 +444,8 @@ To keep the console output in a file while you work, run the app with `npm run d
 | What does an interview cost, and is the cache working? | `npm run llm:report`, or the *Cost (est.)* column in History |
 | Is Claude slow, or retrying? | `ttft_ms` and `total_ms` on `llm_call`; `attempts` above 1 |
 | Did the fallback model answer? | `model_served` differs from `model_requested` |
-| Is voice failing? | `speech_call` lines with `outcome: "error"` |
+| Is voice failing? | `speech_call` lines with `outcome: "error"`; `busy` or `expired` means the speech server is out of capacity |
+| Why was voice slow? | `grep` the request ID in the speech server's log: its `job` line splits the time into `wait_ms` (waiting in line) and `run_ms` (the model) |
 | Which routes return server errors? | `http_request` lines with `status` 500 or above |
 
 [docs/observability.md](docs/observability.md) has the full field reference and ready-made `jq` commands.

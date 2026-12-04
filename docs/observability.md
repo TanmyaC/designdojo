@@ -50,10 +50,15 @@ Level: `error` for `error` and `invalid_json`; `info` for `ok` and `cancelled` u
 
 | Field | Meaning |
 |---|---|
+| `service` | `stt` (transcription) or `tts` (Alex's voice): which speech service was called. They may be separate servers (`SPEECH_STT_URL`, `SPEECH_TTS_URL`). |
 | `path` | Speech server path: `/health`, `/voices`, `/stt` or `/tts` |
 | `status` | The speech server's HTTP status; `0` if it could not be reached |
 | `latency_ms` | For `/tts`, the time until audio starts arriving |
-| `outcome`, `error_code`, `error_message` | `ok`, or `error` with `timeout`, `unreachable`, `bad_key`, `speech_input` or `upstream` |
+| `outcome`, `error_code`, `error_message` | `ok`, or `error` with one of: `busy` (the model's waiting line was full), `expired` (the job waited past its deadline), `cancelled` (the browser stopped waiting), `timeout`, `unreachable`, `bad_key`, `speech_input` or `upstream` |
+
+Level: `info` for `ok` and `cancelled`, `warn` otherwise. `busy` and `expired` are the queue protecting itself: the
+person was switched to text. A few in a burst is expected; a steady trickle means the speech server needs more
+capacity (see the timing-log notes above `ModelQueue` in `speech-server/app.py`).
 
 ## `error`
 
@@ -65,7 +70,16 @@ about it.
 
 Written by `speech-server/app.py`, one line per request it receives: `request_id` (from the app's
 `X-Request-Id`), `method`, `path`, `status` and `latency_ms`. Python's logger prints the time and level in front of
-the JSON.
+the JSON. A `503` (busy, expired or still starting) is logged as a warning.
+
+Each speech job also writes a timing line, ending in `request_id=…` when the request had one:
+
+```
+job tts ok      wait_ms=989  run_ms=1000 ahead=1 audio_s=1.0 rtf=1.00 chars=11 voice=af_heart request_id=3f2a9c1e-…
+```
+
+`wait_ms` is time spent waiting for the model and `run_ms` the model's own time, so when a `speech_call` is slow,
+this line says whether to add capacity (high `wait_ms`) or faster hardware (high `run_ms`).
 
 ## Reading the logs with `jq`
 
@@ -102,7 +116,7 @@ grep '"type":"llm_call"' logs/app.log | jq -c 'select(.attempts > 1) | {ts, rout
 Speech server failures:
 
 ```bash
-grep '"type":"speech_call"' logs/app.log | jq -c 'select(.outcome == "error") | {ts, path, status, error_code}'
+grep '"type":"speech_call"' logs/app.log | jq -c 'select(.outcome == "error") | {ts, service, path, status, error_code}'
 ```
 
 For cost, cache hit rate and time to first token, use `npm run llm:report` instead; see the README's

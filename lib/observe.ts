@@ -89,10 +89,11 @@ export function countAttempts<T>(fn: (counter: AttemptCounter) => Promise<T>): P
 
 /* ---------- Speech server calls ---------- */
 
-export function logSpeechCall(f: { path: string; startedAt: number; status: number; code?: string; message?: string }): void {
+export function logSpeechCall(f: { service: string; path: string; startedAt: number; status: number; code?: string; message?: string }): void {
   const ok = !f.code;
-  log(ok ? "info" : "warn", "speech_call", {
-    path: f.path, status: f.status, latency_ms: ms(f.startedAt), outcome: ok ? "ok" : "error",
+  // A cancelled call is the browser giving up, not a speech failure.
+  log(ok || f.code === "cancelled" ? "info" : "warn", "speech_call", {
+    service: f.service, path: f.path, status: f.status, latency_ms: ms(f.startedAt), outcome: ok ? "ok" : "error",
     error_code: f.code, error_message: f.message ? clip(f.message) : undefined,
   });
 }

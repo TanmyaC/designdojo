@@ -52,7 +52,7 @@ export type Outcome = "ok" | "invalid_json" | "salvaged" | "refused" | "truncate
 
 /* One line per Claude call. Numbers and labels only: never prompt or reply text. */
 export interface LlmCallEvent {
-  ts: string; route: string; call?: string; session_id?: string; turn_index?: number; prompt_version: string;
+  ts: string; route: string; call?: string; session_id?: string; turn_index?: number; prompt_version: string; prompt_cache: boolean;
   model_requested: string; model_served?: string; effort: string; max_tokens: number;
   input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; output_tokens?: number;
   cache_write_1h_tokens?: number;

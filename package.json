@@ -12,7 +12,8 @@
     "prebuild": "node scripts/check-questions.mjs",
     "postinstall": "node scripts/copy-vad-assets.mjs",
     "check:cache": "tsx --conditions=react-server scripts/check-cache-prefix.ts",
-    "llm:report": "node scripts/llm-report.mjs"
+    "llm:report": "node scripts/llm-report.mjs",
+    "replay": "tsx --conditions=react-server scripts/replay-interview.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

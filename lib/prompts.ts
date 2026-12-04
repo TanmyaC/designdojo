@@ -49,27 +49,6 @@ Reply with ONLY a JSON object, no other text:
 "crux":["..."],"curveballs":["..."],"target_weakness":"which past weakness this session targets, or empty",
 "opening_line":"Alex's vague 1–2 sentence opening, ending with an invitation to start"}`;
 }
-export function turnPrompt(s: Sess, msg: string, hasImage: boolean): string {
-  const probed=COMP.filter(c=>s.probed[c.key]).map(c=>c.name);
-  return `${P.iv_intro}\n\n${APP_NOTE}\n\n${P.iv_rules}\n\n${P.iv_phases}\n\n${P.rubric}\n\n${P.edge}${extras(s)}
-
-HIDDEN SPEC (private — never reveal or hint at it directly):\n${JSON.stringify(s.spec)}
-CANON FACTS you have already stated (stay consistent with these):\n${s.facts.length?s.facts.map(f=>"- "+f).join("\n"):"- none yet"}
-Candidate level: ${s.level}. Elapsed: ${s.elapsedMin.toFixed(0)} of ${s.duration} minutes. Hints used: ${s.hints}. Current phase: ${s.phase}.
-Competencies probed so far: ${probed.length?probed.join(", "):"none"} (make sure all four get probed before the end).
-
-TRANSCRIPT SO FAR:\n${transcriptText(s)}
-
-NEW INPUT FROM THE CANDIDATE:\n${msg}${boardBlock(s)}${hasImage?"\n\n(The candidate attached an image of their diagram with this message. Read it carefully and probe vague or unlabelled parts.)":""}
-
-Respond as Alex with your next interviewer turn. Reply with ONLY a JSON object:
-{"reply":"your message to the candidate (short, in character, light markdown allowed)",
-"new_facts":["any NEW facts about the problem you stated in this reply (requirements, numbers, constraints); empty array if none"],
-"probed":["competency keys this reply probes: storage | distributed | observability | scoping"],
-"phase":"scoping | high_level | deep_dive | wrap_up",
-"diagram_notes":"if an image was attached: a factual description of what the diagram shows; otherwise empty string",
-"board_comment":{"node_id":"id of ONE board element your question is about, only if a BOARD was included and pinning a short comment to it helps; otherwise empty string","text":"the comment, max 15 words, or empty string"}}`;
-}
 export function debriefPrompt(s: Sess): string {
   return `${P.iv_intro}\n\n${APP_NOTE}\n\n${P.rubric}\n\n${P.debrief}${extras(s)}${s.quoteEvidence===false?"":"\nEVIDENCE: for every green and red flag, quote the candidate's own words verbatim (short quotes) as the evidence."}
 
@@ -166,50 +145,6 @@ Return this JSON:
  "open_challenges": [{"challenge": "a probe or curveball they did not resolve", "answer": "max 50 words"}]   // max 4
 }`;
 }
-export function deepPrompt(s: Sess, title: string, extra?: string): string {
-  return `${SA_BASE().replace("- Reply with ONLY the JSON object requested, no other text.","")}
-
-The candidate wants a DEEP DIVE into one part of the model solution.
-${scopeBlock(s)}
-
-MODEL SOLUTION (JSON):
-${JSON.stringify(s.solution?.model)}
-
-DEEP DIVE TOPIC: ${title}${extra?"\n"+extra:""}
-
-Write at most 350 words of Markdown at Staff-level depth: the mechanics, the numbers, the failure modes, and one or two sentences on how to say this in the interview. Short paragraphs or bullets; a small table only if it truly helps. No diagrams or diagram code. Stay within the four competencies.`;
-}
-export function followPrompt(s: Sess, msg: string): string {
-  const hist=s.followups.map(f=>(f.who==="me"?"Candidate: ":"Sam: ")+f.text).join("\n\n");
-  return `${SA_BASE().replace("- Reply with ONLY the JSON object requested, no other text.","")}
-
-You support: deep dives into one topic; a spoken 45-minute rehearsal script with timeboxes and check-in lines; a side-by-side comparison TABLE of the candidate's final design and the model; an 8-question quiz (ask the questions, then grade the answers when the candidate replies).
-
-${scopeBlock(s)}
-
-MODEL SOLUTION (JSON):
-${JSON.stringify(s.solution?.model)}
-
-COMPARISON WITH THE CANDIDATE (JSON):
-${JSON.stringify(s.solution?.cmp)}
-
-DEBRIEF:
-${JSON.stringify(s.debrief)}
-
-INTERVIEW TRANSCRIPT (for reference):
-${transcriptText(s).slice(-60000)}
-
-CONVERSATION WITH SAM SO FAR:
-${hist||"(none)"}
-
-NEW REQUEST FROM THE CANDIDATE:
-${msg}
-
-Answer as Sam in concise Markdown (at most 400 words unless the request needs more, such as a full rehearsal script). No diagrams or diagram code.`;
-}
-
-
-
 /* ====================================================================================
    Cache-friendly request builders for /api/turn and /api/sam.
 
@@ -220,10 +155,8 @@ Answer as Sam in concise Markdown (at most 400 words unless the request needs mo
      messages   earlier turns, one block per transcript entry    breakpoint on the last one, 5m TTL
      last user  everything that changes every turn               never cached
    1h breakpoints must come before 5m ones. scripts/check-cache-prefix.ts guards all of this.
-   PROMPT_LAYOUT=legacy switches back to the single-string prompts above, for a baseline.
+   PROMPT_CACHE=off (lib/claude.ts) sends these same requests without their cache markers, for a baseline.
    ==================================================================================== */
-
-export const CACHED_LAYOUT = process.env.PROMPT_LAYOUT !== "legacy";
 
 type TextBlock = Anthropic.Beta.BetaTextBlockParam;
 type Msg = Anthropic.Beta.BetaMessageParam;

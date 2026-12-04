@@ -22,6 +22,8 @@ const ms = (x) => (x == null ? "n/a" : x >= 1000 ? `${(x / 1000).toFixed(1)} s` 
 const quantile = (xs, q) => { const s = xs.filter((x) => x != null).sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : null; };
 const inputAll = (e) => n(e.input_tokens) + n(e.cache_creation_input_tokens) + n(e.cache_read_input_tokens);
 const hit = (es) => { const all = es.reduce((a, e) => a + inputAll(e), 0); return all ? es.reduce((a, e) => a + n(e.cache_read_input_tokens), 0) / all : 0; };
+// Runs with PROMPT_CACHE=off are labelled so a cache-on/cache-off comparison reads side by side.
+const variant = (e) => e.prompt_version + (e.prompt_cache === false ? " (cache off)" : "");
 const group = (es, f) => es.reduce((m, e) => { const k = f(e); (m[k] ||= []).push(e); return m; }, {});
 const sum = (es, f) => es.reduce((a, e) => a + n(f(e)), 0);
 const table = (rows) => {
@@ -55,15 +57,15 @@ if (turns.length) {
 
 /* ---------- cache ---------- */
 console.log("\nCACHE: share of input read from cache");
-const byVersion = group(turns, (e) => e.prompt_version);
+const byVersion = group(turns, variant);
 for (const [v, es] of Object.entries(byVersion)) {
   console.log(`  ${v}: ${pct(hit(es))} over ${es.length} turns`);
   const buckets = group(es, (e) => (e.turn_index < 4 ? "1-3" : e.turn_index < 10 ? "4-9" : e.turn_index < 20 ? "10-19" : "20+"));
   table([["transcript entries", "turns", "hit rate", "TTFT p50", "input tokens p50"],
     ...["1-3", "4-9", "10-19", "20+"].filter((b) => buckets[b]).map((b) => [b, buckets[b].length, pct(hit(buckets[b])), ms(quantile(buckets[b].map((e) => e.ttft_ms), 0.5)), quantile(buckets[b].map(inputAll), 0.5)])]);
 }
-for (const [r, es] of Object.entries(group(events.filter((e) => e.route === "sam"), (e) => e.prompt_version))) console.log(`  ${r}: ${pct(hit(es))} over ${es.length} calls`);
-const cold = Object.entries(group(turns.filter((e) => e.turn_index > 1 && String(e.prompt_version).includes("cached")), (e) => e.session_id))
+for (const [r, es] of Object.entries(group(events.filter((e) => e.route === "sam"), variant))) console.log(`  ${r}: ${pct(hit(es))} over ${es.length} calls`);
+const cold = Object.entries(group(turns.filter((e) => e.turn_index > 1 && e.prompt_cache !== false && String(e.prompt_version).startsWith("turn-")), (e) => e.session_id))
   .filter(([, es]) => es.every((e) => !n(e.cache_read_input_tokens))).map(([k]) => k);
 if (cold.length) console.log(`  WARNING: ${cold.length} interview(s) never read from cache after the first turn: ${cold.join(", ")}. Something early in the prompt changes every turn; run npm run check:cache.`);
 

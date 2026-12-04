@@ -1,6 +1,7 @@
 import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { checkAccess } from "./server";
+import { clip, countingFetch, levelFor, log, logLLMCall, markFirstToken, trackLLMCall, withRequest } from "./observe";
 
 export class AppError extends Error {
   constructor(public code: string, message?: string, public status = 500, public raw?: string) { super(message || code); }
@@ -11,7 +12,7 @@ export class AppError extends Error {
 let client: Anthropic | null = null;
 function api(): Anthropic {
   if (!client) {
-    try { client = new Anthropic(); }
+    try { client = new Anthropic({ fetch: countingFetch }); }
     catch (e) { throw new AppError("server_key", "No Anthropic credentials found: set ANTHROPIC_API_KEY or run `ant auth login`. " + String((e as Error)?.message || ""), 500); }
   }
   return client;
@@ -71,38 +72,69 @@ export function parseJSON<T>(text: string): T {
 
 /* Ask for JSON. Streams under the hood so long generations don't hit HTTP timeouts. */
 export async function askJSON<T>(prompt: string, opts: { effort?: Effort; maxTokens?: number; image?: ImageInput; signal?: AbortSignal } = {}): Promise<T> {
-  try {
-    const stream = api().beta.messages.stream(params(prompt, opts.effort || "medium", opts.maxTokens || 32000, opts.image), { signal: opts.signal });
-    const msg = await stream.finalMessage();
-    return parseJSON<T>(textOf(msg));
-  } catch (e) { throw mapError(e); }
+  const effort = opts.effort || "medium", maxTokens = opts.maxTokens || 32000;
+  return trackLLMCall(async (call) => {
+    let msg: Anthropic.Beta.BetaMessage | undefined;
+    let rid: string | null | undefined;
+    try {
+      const stream = api().beta.messages.stream(params(prompt, effort, maxTokens, opts.image), { signal: opts.signal });
+      msg = await stream.finalMessage();
+      rid = stream.request_id;
+      const out = parseJSON<T>(textOf(msg));
+      logLLMCall(call, { modelRequested: MODEL, effort, maxTokens, msg, anthropicRequestId: rid });
+      return out;
+    } catch (e) {
+      const err = mapError(e);
+      // A refused, truncated or unparseable reply was still billed, so the usage in msg is logged too.
+      logLLMCall(call, { modelRequested: MODEL, effort, maxTokens, msg, anthropicRequestId: rid ?? (e instanceof Anthropic.APIError ? e.requestID : undefined), error: err });
+      throw err;
+    }
+  });
 }
 
-/* Stream plain text (Markdown) back to the browser as it is written. */
+/* Stream plain text (Markdown) back to the browser as it is written.
+   The response is already 200 when an error happens mid-stream, so errors travel as an [[error:code]]
+   marker in the text, and the llm_call log line (not http_request) records the real outcome. */
 export function streamText(prompt: string, opts: { effort?: Effort; maxTokens?: number; signal?: AbortSignal } = {}): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
+  const effort = opts.effort || "medium", maxTokens = opts.maxTokens || 16000;
   return new ReadableStream({
-    async start(ctrl) {
-      try {
-        const stream = api().beta.messages.stream(params(prompt, opts.effort || "medium", opts.maxTokens || 16000), { signal: opts.signal });
-        stream.on("text", (t) => ctrl.enqueue(enc.encode(t)));
-        const msg = await stream.finalMessage();
-        if (msg.stop_reason === "refusal") ctrl.enqueue(enc.encode("\n\n_Claude declined to answer this one. Try rephrasing it._"));
-        ctrl.close();
-      } catch (e) {
-        const err = mapError(e);
-        ctrl.enqueue(enc.encode(`\n\n[[error:${err.code}]]`));
-        ctrl.close();
-      }
+    start(ctrl) {
+      return trackLLMCall(async (call) => {
+        let msg: Anthropic.Beta.BetaMessage | undefined;
+        let rid: string | null | undefined;
+        try {
+          const stream = api().beta.messages.stream(params(prompt, effort, maxTokens), { signal: opts.signal });
+          stream.on("text", (t) => { markFirstToken(call); ctrl.enqueue(enc.encode(t)); });
+          msg = await stream.finalMessage();
+          rid = stream.request_id;
+          if (msg.stop_reason === "refusal") ctrl.enqueue(enc.encode("\n\n_Claude declined to answer this one. Try rephrasing it._"));
+          logLLMCall(call, { modelRequested: MODEL, effort, maxTokens, msg, anthropicRequestId: rid });
+          ctrl.close();
+        } catch (e) {
+          const err = mapError(e);
+          logLLMCall(call, { modelRequested: MODEL, effort, maxTokens, msg, anthropicRequestId: rid ?? (e instanceof Anthropic.APIError ? e.requestID : undefined), error: err });
+          ctrl.enqueue(enc.encode(`\n\n[[error:${err.code}]]`));
+          ctrl.close();
+        }
+      });
     },
   });
 }
 
-/* Shared request guard: optional access code, JSON body, error mapping. */
+/* Shared request guard: request ID and logging, optional access code, JSON body, error mapping. */
 export async function handle(req: Request, fn: (body: any) => Promise<Response>): Promise<Response> { // eslint-disable-line @typescript-eslint/no-explicit-any
-  const denied = checkAccess(req); if (denied) return denied;
-  let body: unknown;
-  try { body = await req.json(); } catch { return Response.json({ error: { code: "bad_request", message: "Invalid JSON body" } }, { status: 400 }); }
-  try { return await fn(body); }
-  catch (e) { const err = mapError(e); return Response.json({ error: { code: err.code, message: err.message, raw: err.raw?.slice(0, 4000) } }, { status: err.status }); }
+  return withRequest(req, async () => {
+    const denied = checkAccess(req); if (denied) return denied;
+    let body: unknown;
+    try { body = await req.json(); } catch { return Response.json({ error: { code: "bad_request", message: "Invalid JSON body" } }, { status: 400 }); }
+    try { return await fn(body); }
+    catch (e) {
+      const err = mapError(e);
+      // Before this line existed, every failure here vanished without a trace on the server.
+      // err.raw (the model's reply) is deliberately not logged: it can contain the candidate's words.
+      log(levelFor(err.status), "error", { code: err.code, status: err.status, message: clip(err.message) });
+      return Response.json({ error: { code: err.code, message: err.message, raw: err.raw?.slice(0, 4000) } }, { status: err.status });
+    }
+  });
 }

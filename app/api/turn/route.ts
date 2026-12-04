@@ -2,6 +2,7 @@ import { askJSON, handle, AppError, type ImageInput } from "@/lib/claude";
 import { turnPrompt } from "@/lib/prompts";
 import type { PromptSession } from "@/lib/types";
 import { list, txt } from "@/lib/normalize";
+import { log } from "@/lib/observe";
 
 export const maxDuration = 300;
 
@@ -24,8 +25,11 @@ export async function POST(req: Request) {
     try {
       r = await askJSON<TurnReply>(turnPrompt(b.session, String(b.message || ""), !!image), { effort: "low", maxTokens: 16000, image, signal: req.signal });
     } catch (e) {
-      if (e instanceof AppError && e.code === "invalid_json") r = salvage(e.raw);
-      else throw e;
+      if (e instanceof AppError && e.code === "invalid_json") {
+        r = salvage(e.raw);
+        // Silent recovery hides a quality problem: count it, so a prompt or model change that breaks JSON shows up.
+        log("warn", "llm_salvaged", { recovered: !!r });
+      } else throw e;
       if (!r) throw e;
     }
     const reply = txt(r?.reply).trim();

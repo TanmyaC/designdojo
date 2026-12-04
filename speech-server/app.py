@@ -6,6 +6,7 @@ Two open-source models behind a tiny HTTP API, called only by the Next.js server
 Every route except /health needs the X-Speech-Key header to match SPEECH_API_KEY.
 """
 import io
+import json
 import logging
 import os
 import re
@@ -15,7 +16,7 @@ from contextlib import asynccontextmanager
 
 import numpy as np
 import soundfile as sf
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -92,6 +93,24 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Design Dojo speech server", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def request_log(request: Request, call_next):
+    """One JSON line per request, carrying the X-Request-Id the Next.js server sends,
+    so a request can be followed across both services by searching for that ID."""
+    rid = request.headers.get("x-request-id", "")[:64]
+    t0 = time.time()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        log.log(logging.ERROR if status >= 500 else logging.INFO, json.dumps({
+            "evt": "speech_request", "request_id": rid, "method": request.method, "path": request.url.path,
+            "status": status, "latency_ms": round((time.time() - t0) * 1000),
+        }))
 
 
 def require_key(x_speech_key: str = Header(default="")):

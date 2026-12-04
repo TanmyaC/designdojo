@@ -252,6 +252,8 @@ All settings are server-side environment variables, in `.env.local` locally or i
 | `SPEECH_URL` | No | URL of the speech server, e.g. `http://127.0.0.1:8001`. Leave unset for text-only interviews. |
 | `SPEECH_API_KEY` | With `SPEECH_URL` | The shared secret the speech server was started with. |
 
+The server logs one JSON line per request, Claude call and speech call, with token counts, estimated cost and a request ID that users see as "Ref: …" on errors. See [docs/observability.md](docs/observability.md).
+
 ## Architecture
 
 ```mermaid

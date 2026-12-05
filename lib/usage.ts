@@ -3,7 +3,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { UsageSummary } from "./usage-shared";
-import { requestId, type Level } from "./observe";
+import { emit, requestId, type Level } from "./observe";
 
 /* List prices in US dollars per million tokens. Cache writes cost 1.25x input (5-minute TTL)
    or 2x input (1-hour TTL). Check https://platform.claude.com/docs/en/about-claude/pricing when
@@ -77,12 +77,12 @@ export function logCall(e: LlmCallEvent): void {
   // request_id is this app's ID for the API request (shared with its http_request and error lines).
   const level = levelOf(e);
   const line = JSON.stringify({ type: "llm_call", level, request_id: requestId(), ...e });
-  if (level === "error") console.error(line); else console.log(line);
+  emit(level, line); // console + logs/app.jsonl (the dashboard)
   if (e.model_served && e.cost_usd == null && !warned.has(e.model_served)) {
     warned.add(e.model_served);
     console.warn(`[usage] no price for ${e.model_served}; add it to PRICES in lib/usage.ts`);
   }
-  if (LOG_FILE) {
+  if (LOG_FILE) { // logs/llm.jsonl: Claude calls only, for npm run llm:report and npm run replay
     const file = path.resolve(LOG_FILE);
     mkdir(path.dirname(file), { recursive: true }).then(() => appendFile(file, line + "\n")).catch((err) => console.warn("[usage] could not write log:", err?.message));
   }

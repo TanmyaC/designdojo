@@ -1,0 +1,42 @@
+# Loki: stores log lines and answers LogQL queries. Single process, data on local disk.
+# Fine for one machine; production setups use object storage (S3, GCS) and several processes.
+auth_enabled: false          # one tenant, no login: only reachable from this machine (see docker-compose.yml)
+
+server:
+  http_listen_port: 3100
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  retention_period: 336h     # keep 14 days, so the disk can't fill up
+  allow_structured_metadata: true
+  reject_old_samples: false  # accept older lines when Alloy catches up on a log file written while the stack was down
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true    # the compactor is what actually deletes lines older than retention_period
+  delete_request_store: filesystem
+
+analytics:
+  reporting_enabled: false   # don't send usage stats to Grafana Labs

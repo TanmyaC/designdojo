@@ -255,6 +255,7 @@ All settings are server-side environment variables, in `.env.local` locally or i
 | `SPEECH_API_KEY` | With `SPEECH_URL` | The shared secret the speech server was started with. |
 | `SPEECH_STT_URL`, `SPEECH_TTS_URL` | No | Separate addresses for transcription and Alex's voice, when they run as two services. Each defaults to `SPEECH_URL`. |
 | `LLM_LOG_FILE` | No | Where to write the Claude call log ([Cost](#cost)). Defaults to `logs/llm.jsonl` in development and is off in production unless set. |
+| `LOG_FILE` | No | Where to append every log line for the [local dashboard](observability/README.md). Defaults to `logs/app.jsonl` in development and is off in production unless set. `off` turns it off. |
 | `PROMPT_CACHE` | No | Set to `off` to send every prompt without its cache markers. The prompt content stays the same, so it's only useful for measuring what caching saves, or as an off switch. |
 
 What the server logs, and how to read it, is in [Observability](#observability).
@@ -416,7 +417,7 @@ The server writes one JSON line per event to its console: every API request, eve
 | `speech_request` | `speech-server/app.py` | request the speech server receives | `path`, `status`, `latency_ms` |
 | `job …` (timing line) | `speech-server/app.py` | speech job | `wait_ms` (queue), `run_ms` (model), `ahead`, `rtf`, and `request_id=…` |
 
-Every line from the app also has `ts`, `level` (`info`, `warn` or `error`) and `request_id`. Error lines go to stderr, everything else to stdout. The speech server prints its own time and level in front of each line; its `speech_request` lines are JSON with a `request_id` field, and its `job` lines end with `request_id=…`. Its logs are separate from the app's (`docker compose logs speech`). In development, `llm_call` lines are also written to `logs/llm.jsonl`, which `npm run llm:report` reads ([Cost](#cost)).
+Every line from the app also has `ts`, `level` (`info`, `warn` or `error`) and `request_id`. Error lines go to stderr, everything else to stdout. The speech server prints its own time and level in front of each line; its `speech_request` lines are JSON with a `request_id` field, and its `job` lines end with `request_id=…`. Its logs are separate from the app's (`docker compose logs speech`). In development, the app also appends every line to `logs/app.jsonl` (set by `LOG_FILE`), which the [dashboard](#dashboard) reads, and its `llm_call` lines to `logs/llm.jsonl`, which `npm run llm:report` reads ([Cost](#cost)). Both files keep growing across restarts until you delete them.
 
 A few fields are worth knowing about:
 
@@ -433,7 +434,7 @@ A few fields are worth knowing about:
 4. To see everything about that request, search the logs for those 8 characters:
 
 ```bash
-grep 3f2a9c1e logs/app.log
+grep 3f2a9c1e logs/app.jsonl
 ```
 
 For a voice request, search the speech server's log too, from the `speech-server/` folder:
@@ -442,12 +443,13 @@ For a voice request, search the speech server's log too, from the `speech-server
 docker compose logs speech | grep 3f2a9c1e
 ```
 
-To keep the console output in a file while you work, run the app with `npm run dev 2>&1 | tee -a logs/app.log`.
+Or paste the 8 characters into the `request_id` box at the top of the [dashboard](#dashboard): its *One request* panel shows the app's and the speech server's lines together.
 
 ### Which signal answers which question
 
 | Question | Where to look |
 |---|---|
+| Is everything healthy right now? What has it cost today? | The [dashboard](#dashboard): request rate, server errors, latency, Claude spend and cache hit rate, voice capacity |
 | Why did this person's request fail? | `grep` their Ref: the `error` line has the code, the `llm_call` or `speech_call` line shows what failed upstream |
 | What does an interview cost, and is the cache working? | `npm run llm:report`, or the *Cost (est.)* column in History |
 | Is Claude slow, or retrying? | `ttft_ms` and `total_ms` on `llm_call`; `attempts` above 1 |
@@ -459,6 +461,26 @@ To keep the console output in a file while you work, run the app with `npm run d
 
 [docs/observability.md](docs/observability.md) has the full field reference and ready-made `jq` commands.
 
+### Dashboard
+
+A Grafana dashboard of these logs runs on your machine with Docker:
+
+```bash
+npm run obs:up
+```
+
+Then open http://localhost:3001 and use the app as usual (`npm run dev`); panels fill in within a few seconds. `npm run obs:down` stops it and keeps the stored logs.
+
+Three containers do the work, all configured in [`observability/`](observability/): **Alloy** reads `logs/app.jsonl` and the speech server's container logs and labels each line, **Loki** stores the lines for 14 days, and **Grafana** draws the dashboard. It has five rows:
+
+- **Overview:** requests, the share that were server errors, p95 `/api/turn` latency, Claude spend and cache hit rate for the selected time range
+- **Requests:** rate, 5xx and p50/p95 latency by route, and errors by code
+- **Claude:** cost by route, tokens by type, cache hit rate over time, time to first token on `/api/turn`, outcomes, the model that answered, and retried calls
+- **Voice:** speech calls by service and outcome, and from the speech server, queue wait (`wait_ms`), model time (`run_ms`) and refused jobs by model. Filled in only when the speech server runs in Docker on the same machine.
+- **One request:** every line for the request ID you paste
+
+[`observability/README.md`](observability/README.md) explains how the pieces fit together, how to write your own queries, and how to save changes to the dashboard. It is for local use only: nothing in it has a login.
+
 ### Known limits
 
 - **Streamed replies report success early.** `/api/sam` sends its headers before Claude finishes, so its `http_request` line says `200` even if the stream fails later. Its `llm_call` line has the real outcome and duration.
@@ -468,7 +490,8 @@ To keep the console output in a file while you work, run the app with `npm run d
 
 ### Not covered yet
 
-- **Dashboards and alerts.** The logs are read by hand, with `jq` or `npm run llm:report`. Nothing graphs them or alerts anyone when errors rise.
+- **Alerts.** The [dashboard](#dashboard) shows problems only to someone looking at it. Nothing notifies anyone when errors or spend rise.
+- **A production log store.** The dashboard reads logs on your machine. In production, lines go to your host's log viewer, and nothing ships them to Loki yet.
 - **Tracing.** The request ID links one request's lines together, but does not show where the time went inside the request.
 - **The browser.** Errors in the page, and voice timing from the end of speech to Alex's first word, are not reported to the server.
 - **Answer quality.** Nothing measures whether Alex's questions or the debriefs are good: there is no feedback button and no evaluation set.
@@ -476,7 +499,7 @@ To keep the console output in a file while you work, run the app with `npm run d
 ## Deploying
 
 - **The app:** any Node host works. On Vercel: import the repo, add the environment variables, deploy. API routes allow up to 300 s, since a debrief or model solution can take one to three minutes. Set `ACCESS_CODE` if the site is public.
-- **Logs:** both servers write to their console, so in production the lines appear in your host's log viewer (on Vercel, the project's Logs tab). Search there for a user's Ref. `logs/llm.jsonl` is off in production unless you set `LLM_LOG_FILE`. See [Observability](#observability).
+- **Logs:** both servers write to their console, so in production the lines appear in your host's log viewer (on Vercel, the project's Logs tab). Search there for a user's Ref. `logs/app.jsonl` and `logs/llm.jsonl` are off in production unless you set `LOG_FILE` or `LLM_LOG_FILE`. See [Observability](#observability).
 - **The speech server (optional):** run it on a VM behind HTTPS (for example with Caddy or nginx) with a long random `SPEECH_API_KEY`, and point `SPEECH_URL` at it. Browsers only allow the microphone on `https://` pages or `localhost`. See [`speech-server/README.md`](speech-server/README.md).
 
 ## Scripts
@@ -492,6 +515,8 @@ To keep the console output in a file while you work, run the app with `npm run d
 | `npm run check:cache` | Checks the cached prompt layouts stay stable from turn to turn (no API calls) |
 | `npm run replay -- <file>` | Replays a recorded interview against Claude to measure caching (see [Prompt caching](#prompt-caching)) |
 | `npm run llm:report` | Summarises the Claude call log: cost, time to first token, cache hit rate, outcomes |
+| `npm run obs:up` | Starts the local log dashboard on http://localhost:3001 (needs Docker; see [Dashboard](#dashboard)) |
+| `npm run obs:down` | Stops it. The stored logs are kept. |
 
 ## Testing
 

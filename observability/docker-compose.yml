@@ -1,0 +1,59 @@
+# Local dashboard for Design Dojo's logs. Start: npm run obs:up   Open: http://localhost:3001
+# Guide: observability/README.md
+#
+#   app ──► logs/app.jsonl ──┐
+#                            ├──► Alloy (reads, parses, labels) ──► Loki (stores) ──► Grafana (dashboard)
+#   speech server (Docker) ──┘
+#
+# Every port is bound to 127.0.0.1: nothing here has a login, so it must not be reachable from other machines.
+name: designdojo-obs
+
+services:
+  loki:
+    image: grafana/loki:3.7.10
+    command: -config.file=/etc/loki/config.yaml
+    volumes:
+      - ./loki/config.yaml:/etc/loki/config.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:v1.22.0
+    command: run --server.http.listen-addr=0.0.0.0:12345 --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ../logs:/logs:ro                                  # the app's logs/app.jsonl
+      - /var/run/docker.sock:/var/run/docker.sock:ro      # to find and read the speech server's container logs
+      - alloy-data:/var/lib/alloy/data                    # remembers how far it has read, so restarts don't resend lines
+    ports:
+      - "127.0.0.1:12345:12345"                           # Alloy's own UI: the pipeline graph and each step's health
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"        # no login, local use only
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/designdojo.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"                  # 3001, because Next.js uses 3000
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+volumes:
+  loki-data:
+  alloy-data:
+  grafana-data:

@@ -1,0 +1,10 @@
+# Loads every dashboard JSON in /var/lib/grafana/dashboards (mounted from ../dashboards).
+apiVersion: 1
+providers:
+  - name: designdojo
+    folder: Design Dojo
+    type: file
+    allowUiUpdates: true        # you can edit in the UI; export the JSON back to grafana/dashboards/ to keep changes
+    updateIntervalSeconds: 30   # picks up edits to the JSON files without a restart
+    options:
+      path: /var/lib/grafana/dashboards

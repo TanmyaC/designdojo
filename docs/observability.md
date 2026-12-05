@@ -83,40 +83,38 @@ this line says whether to add capacity (high `wait_ms`) or faster hardware (high
 
 ## Reading the logs with `jq`
 
-Keep the console output in a file while you work:
-
-```bash
-mkdir -p logs && npm run dev 2>&1 | tee -a logs/app.log
-```
+In development the app appends every line to `logs/app.jsonl` (change it with `LOG_FILE`, or set `LOG_FILE=off`).
+The file keeps growing across restarts until you delete it. To see the same data as graphs, use the local dashboard
+([`observability/README.md`](../observability/README.md)).
 
 Everything about one request (paste the 8 characters after "Ref:"):
 
 ```bash
-grep 3f2a9c1e logs/app.log
+grep 3f2a9c1e logs/app.jsonl
 ```
 
 Every warning and error:
 
 ```bash
-grep -E '"level":"(warn|error)"' logs/app.log | jq -c '{ts, type, route, request_id, code, outcome, error_code, status}'
+grep -E '"level":"(warn|error)"' logs/app.jsonl | jq -c '{ts, type, route, request_id, code, outcome, error_code, status}'
 ```
 
 Server errors per route:
 
 ```bash
-grep '"type":"http_request"' logs/app.log | jq -s 'map(select(.status >= 500)) | group_by(.route) | map({route: .[0].route, errors: length})'
+grep '"type":"http_request"' logs/app.jsonl | jq -s 'map(select(.status >= 500)) | group_by(.route) | map({route: .[0].route, errors: length})'
 ```
 
 Claude calls that were retried:
 
 ```bash
-grep '"type":"llm_call"' logs/app.log | jq -c 'select(.attempts > 1) | {ts, route, attempts, total_ms, request_id}'
+grep '"type":"llm_call"' logs/app.jsonl | jq -c 'select(.attempts > 1) | {ts, route, attempts, total_ms, request_id}'
 ```
 
 Speech server failures:
 
 ```bash
-grep '"type":"speech_call"' logs/app.log | jq -c 'select(.outcome == "error") | {ts, service, path, status, error_code}'
+grep '"type":"speech_call"' logs/app.jsonl | jq -c 'select(.outcome == "error") | {ts, service, path, status, error_code}'
 ```
 
 For cost, cache hit rate and time to first token, use `npm run llm:report` instead; see the README's

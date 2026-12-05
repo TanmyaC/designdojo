@@ -13,6 +13,8 @@
     "postinstall": "node scripts/copy-vad-assets.mjs",
     "check:cache": "tsx --conditions=react-server scripts/check-cache-prefix.ts",
     "llm:report": "node scripts/llm-report.mjs",
+    "obs:up": "mkdir -p logs && docker compose -f observability/docker-compose.yml up -d",
+    "obs:down": "docker compose -f observability/docker-compose.yml down",
     "replay": "tsx --conditions=react-server scripts/replay-interview.ts"
   },
   "dependencies": {

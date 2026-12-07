@@ -1,9 +1,12 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createWriteStream, fstatSync, mkdirSync, statSync, type WriteStream } from "node:fs";
+import path from "node:path";
 
 /* Observability: one JSON line per event on stdout (stderr for errors), tied together by a request ID.
    This file writes http_request, speech_call and error lines; lib/usage.ts writes llm_call lines and
-   stamps them with the same request ID. Field reference: docs/observability.md.
+   stamps them with the same request ID. Every line is also appended to LOG_FILE, which the local
+   dashboard (observability/) reads. Field reference: docs/observability.md.
 
    Never log prompts, transcripts, model output or audio: log sizes, codes and timings instead. */
 
@@ -31,10 +34,50 @@ export function clip(s: unknown, n = 300): string {
   return t.length > n ? t.slice(0, n) + "…" : t;
 }
 
+/* ---------- Output ---------- */
+
+// logs/app.jsonl by default in development; off in production unless LOG_FILE is set (there, stdout is
+// usually collected by the platform). LOG_FILE=off turns it off.
+const LOG_FILE = process.env.LOG_FILE ?? (process.env.NODE_ENV !== "production" ? "logs/app.jsonl" : "");
+let out: WriteStream | null | undefined; // undefined: not opened yet; null: off or failed
+let ino = 0, checkedAt = 0;
+
+// One append stream for the whole process, opened on first use: writes stay in order and don't block
+// the request (the stream buffers and writes in the background).
+function file(): WriteStream | null {
+  if (!LOG_FILE || LOG_FILE === "off" || out === null) return null;
+  const p = path.resolve(LOG_FILE);
+  // An open stream keeps writing to the same file even after it is deleted or renamed, so every few
+  // seconds check that the path still names it, and start a new file if not.
+  if (out && Date.now() - checkedAt > 5000) {
+    checkedAt = Date.now();
+    let now = -1;
+    try { now = statSync(p).ino; } catch { /* deleted */ }
+    if (now !== ino) { out.end(); out = undefined; }
+  }
+  if (out) return out;
+  try {
+    mkdirSync(path.dirname(p), { recursive: true });
+    const s = createWriteStream(p, { flags: "a" });
+    s.on("error", (err) => { console.warn("[observe] stopped writing", LOG_FILE, "-", err.message); if (out === s) out = null; });
+    s.on("open", (fd: number) => { ino = fstatSync(fd).ino; }); // the file is opened asynchronously
+    out = s; ino = 0; checkedAt = Date.now();
+  } catch (err) {
+    console.warn("[observe] could not open", LOG_FILE, "-", (err as Error).message);
+    out = null;
+  }
+  return out;
+}
+
+/** Write one finished log line: to the console (stderr for errors) and to LOG_FILE. */
+export function emit(level: Level, line: string): void {
+  if (level === "error") console.error(line); else console.log(line);
+  file()?.write(line + "\n");
+}
+
 export function log(level: Level, type: string, fields: Record<string, unknown> = {}): void {
   const c = reqCtx.getStore();
-  const line = JSON.stringify({ type, ts: new Date().toISOString(), level, request_id: c?.requestId, route: c?.route, ...fields });
-  if (level === "error") console.error(line); else console.log(line);
+  emit(level, JSON.stringify({ type, ts: new Date().toISOString(), level, request_id: c?.requestId, route: c?.route, ...fields }));
 }
 
 /** 5xx is our failure, 499 is the user cancelling, other 4xx are client-side problems. */

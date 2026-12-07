@@ -1,0 +1,146 @@
+// Alloy: reads log lines, parses them, attaches labels, and sends them to Loki.
+// Two pipelines (app file, speech server containers) end in one writer.
+// See the pipeline live at http://localhost:12345 (Graph, then a component's "Live debugging").
+//
+// Labels are how Loki finds lines fast; it keeps one stream per distinct label set. So only a few
+// values with a small, fixed set of possibilities become labels: service, type, level, and for speech
+// jobs model and outcome. Fields like request_id, route or session_id stay inside the line and are
+// read at query time with `| json`: as labels they would create millions of tiny streams.
+
+livedebugging {
+	enabled = true
+}
+
+// ---------- App: logs/app.jsonl (written by lib/observe.ts and lib/usage.ts) ----------
+
+local.file_match "app" {
+	path_targets = [{"__path__" = "/logs/app.jsonl"}]
+}
+
+loki.source.file "app" {
+	targets    = local.file_match.app.targets
+	forward_to = [loki.process.app.receiver]
+}
+
+loki.process "app" {
+	// Every line is one JSON object; pull out the three fields we need here.
+	stage.json {
+		expressions = {type = "", level = "", ts = ""}
+	}
+
+	stage.labels {
+		values = {type = "", level = ""}
+	}
+
+	// Use the time the event happened, not the time Alloy read it (they differ after a restart).
+	stage.timestamp {
+		source = "ts"
+		format = "RFC3339Nano"
+	}
+
+	stage.static_labels {
+		values = {service = "app"}
+	}
+
+	stage.label_drop {
+		values = ["filename"]
+	}
+
+	forward_to = [loki.write.local.receiver]
+}
+
+// ---------- Speech server: container logs from Docker ----------
+
+discovery.docker "all" {
+	host = "unix:///var/run/docker.sock"
+}
+
+// Keep only containers whose Docker Compose service name starts with "speech"
+// (speech, and speech-tts if you split the services; see speech-server/docker-compose.yml).
+discovery.relabel "speech" {
+	targets = discovery.docker.all.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "speech.*"
+		action        = "keep"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "container"
+	}
+}
+
+loki.source.docker "speech" {
+	host          = "unix:///var/run/docker.sock"
+	targets       = discovery.relabel.speech.output
+	relabel_rules = discovery.relabel.speech.rules
+	forward_to    = [loki.process.speech.receiver]
+}
+
+loki.process "speech" {
+	stage.static_labels {
+		values = {service = "speech"}
+	}
+
+	// Python's logger prints "2026-12-05 10:00:00,123 INFO <message>": split off the prefix.
+	stage.regex {
+		expression = "^(?P<pytime>\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d,\\d+) (?P<pylevel>[A-Z]+) (?P<message>.*)$"
+	}
+
+	// Same level names as the app: info, warn, error.
+	stage.template {
+		source   = "level"
+		template = "{{ if eq .pylevel \"WARNING\" }}warn{{ else if or (eq .pylevel \"ERROR\") (eq .pylevel \"CRITICAL\") }}error{{ else }}info{{ end }}"
+	}
+
+	stage.labels {
+		values = {level = ""}
+	}
+
+	// Keep just the message (the JSON, or the job line). Lines without the prefix are left as they are.
+	stage.output {
+		source = "message"
+	}
+
+	// Timing line from ModelQueue: "job tts ok      wait_ms=989 run_ms=1000 ahead=1 … request_id=…"
+	stage.match {
+		selector = "{service=\"speech\"} |~ \"^job \""
+
+		stage.regex {
+			expression = "^job (?P<model>\\S+) +(?P<outcome>\\S+)"
+		}
+
+		stage.labels {
+			values = {model = "", outcome = ""}
+		}
+
+		stage.static_labels {
+			values = {type = "speech_job"}
+		}
+	}
+
+	// One JSON line per HTTP request: {"type": "speech_request", …}
+	stage.match {
+		selector = "{service=\"speech\"} |~ \"^\\\\{\""
+
+		stage.json {
+			expressions = {type = ""}
+		}
+
+		stage.labels {
+			values = {type = ""}
+		}
+	}
+
+	forward_to = [loki.write.local.receiver]
+}
+
+// ---------- Output ----------
+
+loki.write "local" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}
